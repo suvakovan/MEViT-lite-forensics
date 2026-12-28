@@ -37,6 +37,8 @@ data/*.db
 /outputs/pdf/*
 !/outputs/pdf/.gitkeep
 /ffpp/
+/ffpp_crops/
+/ffpp_crops_*/
 /ffpp_data/
 /ffpp_test/
 /datasets/
