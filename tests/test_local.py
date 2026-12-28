@@ -59,7 +59,8 @@ def test_metadata():
     raw = stream.getvalue() + b" C2PA adobe MiDJourney DALL-E GEMINI GENERATED"
     digest, meta = inspect_bytes(raw)
     assert digest == sha256(raw).hexdigest()
-    assert meta["status"] == "camera_exif_present" and len(meta["exif"]) == 4
+    assert meta["status"] == "c2pa_ai_detected" and len(meta["exif"]) == 4
+    assert meta["ai_marker_present"] and not meta["provenance_verified"]
     assert len(meta["keywords"]) == 6 and "unverified" in meta["c2pa"]
     assert (
         inspect_bytes(png(np.zeros((20, 20, 3), np.uint8)))[1]["status"]

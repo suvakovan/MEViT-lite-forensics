@@ -10,8 +10,9 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.data.face_crop import crop_face, detector
 from src.data.media import frames
+from src.data.augmentations import preprocess_for_onnx, preprocess_tta_pair_for_onnx
 from src.db.db_helper import ROOT, save_maps, save_pdf
-from src.explain.integrity import inspect_bytes
+from src.explain.integrity import inspect_bytes, metadata_description
 from src.explain.gradcam_ela import gradcam, ela, png
 from src.report.pdf_generator import report
 
@@ -40,8 +41,7 @@ def load_model(receipt):
 
 
 def predict(engine, crop, flip):
-    batch = np.stack([crop, crop[:, ::-1]] if flip else [crop])
-    x = np.ascontiguousarray(batch.transpose(0, 3, 1, 2), dtype=np.float32) / 255
+    x = preprocess_tta_pair_for_onnx(crop) if flip else preprocess_for_onnx(crop)
     logits, maps = engine.run(None, {"rgb": x})
     if not np.isfinite(logits).all() or not np.isfinite(maps).all():
         raise ValueError("Nonfinite output")
@@ -103,7 +103,7 @@ def main():
     st.code(digest, language=None)
     st.json(meta)
     st.caption(
-        "Missing EXIF does not establish stripping. Keyword matches are unverified."
+        metadata_description(meta) + " Metadata never determines the model verdict."
     )
     receipt_path = ROOT / "models/validated.json"
     receipt = receipt_path.read_text() if receipt_path.is_file() else ""

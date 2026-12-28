@@ -3,6 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import numpy as np
+import onnx
 import torch
 from src.models.compact_mevit import CompactMEViT
 from src.export.quantize_onnx import export, session
@@ -13,6 +14,17 @@ def smoke(folder, backbone):
     m = CompactMEViT(backbone).eval().requires_grad_(False)
     print(backbone, sum(p.numel() for p in m.parameters()))
     fp, q = export(m, folder)
+    graph = onnx.load(fp)
+    assert graph.opset_import[0].version == 17
+    assert [node.name for node in graph.graph.input] == ["rgb"]
+    assert [node.name for node in graph.graph.output] == ["logit", "feat_map"]
+    for tensor in [*graph.graph.input, *graph.graph.output]:
+        assert tensor.type.tensor_type.shape.dim[0].dim_param == "batch"
+    weights = {item.name: item for item in graph.graph.initializer}
+    frozen = weights["tail.noise.0.filters"]
+    np.testing.assert_array_equal(onnx.numpy_helper.to_array(frozen), m.tail.noise[0].filters.numpy())
+    assert any(node.op_type == "Conv" and frozen.name in node.input for node in graph.graph.node)
+    del weights, graph, frozen
     tail_path = folder / "gradcam_tail.pt.gz"
     print("INT8, FP32 tail bytes", q.stat().st_size, tail_path.stat().st_size)
     from src.explain.tail import load_tail

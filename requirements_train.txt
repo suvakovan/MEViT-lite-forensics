@@ -1,3 +1,6 @@
+# Kaggle reference versions: inspect preinstalled CUDA torch/torchvision first.
+# Do not run this full file over a different compatible Kaggle pair; see README.
+# Never use the CPU wheel index in the GPU training environment.
 torch==2.7.1
 torchvision==0.22.1
 timm==1.0.15
@@ -9,3 +12,7 @@ onnxruntime==1.21.1
 scikit-learn>=1.5,<2
 huggingface-hub>=0.27,<2
 pytest>=8,<10
+datasets>=2.18.0
+matplotlib>=3.8.0
+tqdm>=4.66.0
+pillow>=10.3.0

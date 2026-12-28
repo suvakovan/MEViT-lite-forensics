@@ -40,5 +40,11 @@ class SRMLayer(nn.Module):
         self.clip = nn.Hardtanh(-3, 3)
 
     def forward(self, rgb):
-        gray = rgb.mean(1, keepdim=True) * 255
-        return self.clip(F.conv2d(F.pad(gray, (2,) * 4, mode="reflect"), self.filters))
+        # Low precision can turn a constant field into a spurious residual.
+        with torch.autocast(device_type=rgb.device.type, enabled=False):
+            gray = rgb.float().mean(1, keepdim=True) * 255.0
+            padded = F.pad(gray, (2,) * 4, mode="reflect")
+            return self.clip(F.conv2d(padded, self.filters))
+
+
+SRMFilterLayer = SRMLayer
