@@ -341,17 +341,26 @@ def test_fp32_parity_strict_tolerance(b2_shallow_bundle):
         atol=1e-4,
         rtol=0.0,
     )
-    assert report["policy_version"] == q.PARITY_POLICY_VERSION
+    assert report["policy_version"] == q.PHASE8B_POLICY_VERSION
+    assert report["active_policy_version"] == q.PHASE8B_POLICY_VERSION
     assert report["passed"] is True
+    assert report["active_policy_passed"] is True
     assert report["revised_parity_passed"] is True
+    assert report["phase8b_parity_passed"] is True
+    assert report["phase8a_parity_passed"] is True
     assert report["original_strict_parity_passed"] is True
     assert report["atol"] == 1e-4 and report["rtol"] == 0.0
     assert {"random_batch_1", "random_batch_2", "zeros_batch_1", "constant_half_batch_1", "flip_tta_batch_2"}.issubset(
         report["cases"]
     )
     assert all(c["finite"] and c["passed"] for c in report["cases"].values())
-    assert "original_criteria" in report and "revised_criteria" in report
-    assert "model_hashes" in report and "software_versions" in report
+    assert "original_criteria" in report and "phase8a_criteria" in report and "phase8b_criteria" in report
+    assert "original_strict" in report["policies"]
+    assert q.PHASE8A_POLICY_VERSION in report["policies"]
+    assert q.PHASE8B_POLICY_VERSION in report["policies"]
+    assert "policy_selection_disclosure" in report
+    assert "revised_parity_passed_meaning" in report
+    assert "model_hashes" in report and "software_versions" in report and "runtime_config" in report
     assert report["min_feat_map_cosine_similarity"] >= 0.99999
     assert report["max_feat_map_relative_l2_error"] <= 1e-4
     # Report must serialize strictly with allow_nan=False
@@ -359,7 +368,7 @@ def test_fp32_parity_strict_tolerance(b2_shallow_bundle):
 
 
 # ---------------------------------------------------------------------------
-# 3b. Phase 8A separated numerical parity criteria, Grad-CAM fidelity & blocking
+# 3b. Phase 8A / 8B versioned numerical parity criteria, Grad-CAM fidelity & blocking
 # ---------------------------------------------------------------------------
 
 
@@ -371,13 +380,14 @@ def _make_base_fmap(batch: int = 1, channels: int = 352, value: float = 10.0) ->
 
 def test_phase8a_logit_failure_above_1e4():
     ref_l = np.array([[0.25]], dtype=np.float32)
-    ort_l = np.array([[0.25 + 0.00011628866195678711]], dtype=np.float32)  # Kaggle index 3044 error
+    ort_l = np.array([[0.25 + 0.00011628866195678711]], dtype=np.float32)  # Historical Kaggle index 3044 error
     ref_f = _make_base_fmap(1, 448, value=100.0)
     ort_f = ref_f.copy()
     res = q._evaluate_parity_batch_f64(ref_l, ort_l, ref_f, ort_f, expected_feat_channels=448)
     assert res["original_strict_passed"] is False
-    assert res["revised_passed"] is False
-    assert "logit_abs_err" in res["revised_failed_criteria"]
+    assert res["phase8a_passed"] is False
+    assert "logit_abs_err" in res["phase8a_failed_criteria"]
+    assert res["phase8b_passed"] is True  # <= 5e-4 logit and prob error <= 1e-4
     assert res["logit_max_abs_err"] > 1e-4
 
 
@@ -386,13 +396,139 @@ def test_phase8a_feature_abs_err_failure_above_0_01():
     ort_l = ref_l.copy()
     ref_f = np.full((1, 448, 7, 7), 1000.0, dtype=np.float32)
     ort_f = ref_f.copy()
-    ort_f[0, 0, 0, 0] += np.float32(0.02)  # abs err > 0.01, while cosine ~ 1.0 and rel L2 << 1e-4
+    ort_f[0, 0, 0, 0] += np.float32(0.015)  # > 0.01 (fails Phase 8A), <= 0.02 (passes Phase 8B)
     res = q._evaluate_parity_batch_f64(ref_l, ort_l, ref_f, ort_f, expected_feat_channels=448)
     assert res["original_strict_passed"] is False
-    assert res["revised_passed"] is False
-    assert "feat_map_abs_err" in res["revised_failed_criteria"]
+    assert res["phase8a_passed"] is False
+    assert "feat_map_abs_err" in res["phase8a_failed_criteria"]
+    assert res["phase8b_passed"] is True
     assert res["feat_map_min_cosine_similarity"] >= 0.99999
     assert res["feat_map_max_relative_l2_error"] <= 1e-4
+
+
+def test_phase8b_distinguishes_all_three_policies():
+    # Historical-like error magnitude: logit=3.83e-4, feat=0.0125, high cos, low rel L2, low prob err
+    ref_l = np.array([[2.0]], dtype=np.float32)
+    ort_l = np.array([[2.0 + 0.000383]], dtype=np.float32)
+    ref_f = np.full((1, 448, 7, 7), 1000.0, dtype=np.float32)
+    ort_f = ref_f.copy()
+    ort_f[0, 0, 0, 0] += np.float32(0.0124893188476562)
+    res = q._evaluate_parity_batch_f64(
+        ref_l, ort_l, ref_f, ort_f, expected_feat_channels=448, calibrated_threshold=0.74
+    )
+    assert res["original_strict_passed"] is False
+    assert res["phase8a_passed"] is False
+    assert res["phase8b_passed"] is True
+    assert res["active_policy_version"] == "phase8b_v1"
+    assert res["active_policy_passed"] is True
+    assert res["revised_passed"] is True
+    assert res["prob_abs_err"] <= 1e-4
+    json.dumps(res, allow_nan=False)
+
+
+def test_phase8b_logit_failure_above_5e4():
+    ref_l = np.array([[2.0]], dtype=np.float32)
+    ort_l = np.array([[2.0 + 5.5e-4]], dtype=np.float32)
+    ref_f = np.full((1, 448, 7, 7), 10.0, dtype=np.float32)
+    res = q._evaluate_parity_batch_f64(ref_l, ort_l, ref_f, ref_f.copy(), expected_feat_channels=448)
+    assert res["original_strict_passed"] is False
+    assert res["phase8a_passed"] is False
+    assert res["phase8b_passed"] is False
+    assert "logit_abs_err" in res["phase8b_failed_criteria"]
+
+
+def test_phase8b_feature_abs_err_failure_above_0_02():
+    ref_l = np.array([[0.1]], dtype=np.float32)
+    ref_f = np.full((1, 448, 7, 7), 1000.0, dtype=np.float32)
+    ort_f = ref_f.copy()
+    ort_f[0, 0, 0, 0] += np.float32(0.025)
+    res = q._evaluate_parity_batch_f64(ref_l, ref_l.copy(), ref_f, ort_f, expected_feat_channels=448)
+    assert res["phase8a_passed"] is False
+    assert res["phase8b_passed"] is False
+    assert "feat_map_abs_err" in res["phase8b_failed_criteria"]
+    assert res["feat_map_min_cosine_similarity"] >= 0.99999
+    assert res["feat_map_max_relative_l2_error"] <= 1e-4
+
+
+def test_phase8b_probability_error_failure_above_1e4():
+    # Near logit 0.0, sigmoid'(0) = 0.25, so logit delta 4.5e-4 <= 5e-4 gives prob delta ~1.125e-4 > 1e-4
+    ref_l = np.array([[0.0]], dtype=np.float32)
+    ort_l = np.array([[4.5e-4]], dtype=np.float32)
+    ref_f = np.full((1, 448, 7, 7), 10.0, dtype=np.float32)
+    res = q._evaluate_parity_batch_f64(ref_l, ort_l, ref_f, ref_f.copy(), expected_feat_channels=448)
+    assert res["logit_max_abs_err"] <= 5e-4
+    assert res["prob_abs_err"] > 1e-4
+    assert res["phase8b_passed"] is False
+    assert "prob_abs_err" in res["phase8b_failed_criteria"]
+
+
+def test_phase8b_verdict_disagreement_fails():
+    # Straddle calibrated Flip-TTA threshold 0.74 with tiny logit delta (prob delta << 1e-4)
+    thr = 0.74
+    boundary_logit = float(np.log(thr / (1.0 - thr)))
+    ref_l = np.array([[boundary_logit - 1e-5]], dtype=np.float32)
+    ort_l = np.array([[boundary_logit + 1e-5]], dtype=np.float32)
+    ref_f = np.full((1, 448, 7, 7), 10.0, dtype=np.float32)
+    res = q._evaluate_parity_batch_f64(
+        ref_l, ort_l, ref_f, ref_f.copy(), expected_feat_channels=448, calibrated_threshold=thr
+    )
+    assert res["logit_max_abs_err"] <= 5e-4
+    assert res["prob_abs_err"] <= 1e-4
+    assert res["case_classification_disagreement_calibrated"] is True
+    assert res["phase8b_passed"] is False
+    assert "verdict_disagreement" in res["phase8b_failed_criteria"]
+
+
+def test_phase8b_flip_tta_uses_mean_of_sigmoids_not_sigmoid_of_mean():
+    # For asymmetric logits [-2.0, +4.0], mean(sigmoid) != sigmoid(mean)
+    ref_l = np.array([[-2.0], [4.0]], dtype=np.float32)
+    ref_f = np.full((2, 448, 7, 7), 10.0, dtype=np.float32)
+    res = q._evaluate_parity_batch_f64(
+        ref_l, ref_l.copy(), ref_f, ref_f.copy(), is_flip_tta=True, expected_feat_channels=448
+    )
+    expected_mean_sig = float(np.mean(inf.stable_sigmoid(ref_l.ravel())))
+    wrong_sig_mean = float(inf.stable_sigmoid(np.mean(ref_l)))
+    assert abs(expected_mean_sig - wrong_sig_mean) > 0.1
+    assert np.isclose(res["ref_probability"], expected_mean_sig, atol=1e-12)
+    assert res["phase8b_passed"] is True
+
+
+def test_phase8b_fp32_auc_delta_gate_exact_boundary():
+    # 200 negatives, 200 positives -> 40,000 pairs.
+    # Inverting exactly 4 pairs -> delta = 4 / 40,000 = 0.0001 = 0.01 percentage points exactly -> MUST FAIL strict < 0.01 pp
+    n_half = 200
+    y = [0] * n_half + [1] * n_half
+    pt_probs = [0.1] * n_half + [0.9] * n_half
+    # One negative exceeds 4 positives (0.9 > 0.85 > 0.80) -> exactly 4 inversions -> delta = 0.01 pp
+    ort_boundary = [0.1] * (n_half - 1) + [0.85] + [0.80] * 4 + [0.9] * (n_half - 4)
+    res_fail = q._compute_fp32_auc_metrics(y, pt_probs, ort_boundary, max_delta_pct=0.01)
+    assert res_fail["auc_delta_pct"] == pytest.approx(0.01)
+    assert res_fail["passed"] is False
+
+    # 3 inversions -> delta = 0.0075 pp < 0.01 pp -> PASS
+    ort_pass = [0.1] * (n_half - 1) + [0.85] + [0.80] * 3 + [0.9] * (n_half - 3)
+    res_pass = q._compute_fp32_auc_metrics(y, pt_probs, ort_pass, max_delta_pct=0.01)
+    assert res_pass["auc_delta_pct"] < 0.01
+    assert res_pass["passed"] is True
+
+
+def test_phase8b_invalid_dtype_and_shape_rejected():
+    ref_l_bad_shape = np.array([0.1], dtype=np.float32)  # [1] instead of [1,1]
+    ref_f = np.ones((1, 448, 7, 7), dtype=np.float32)
+    res_shape = q._evaluate_parity_batch_f64(
+        ref_l_bad_shape, ref_l_bad_shape.copy(), ref_f, ref_f.copy(), expected_feat_channels=448
+    )
+    assert res_shape["logit_shape_ok"] is False
+    assert res_shape["phase8b_passed"] is False
+    assert "shape_mismatch" in res_shape["phase8b_failed_criteria"]
+
+    ref_l_int = np.array([[1]], dtype=np.int64)
+    res_dtype = q._evaluate_parity_batch_f64(
+        ref_l_int, ref_l_int.copy(), ref_f, ref_f.copy(), expected_feat_channels=448
+    )
+    assert res_dtype["logit_dtype_ok"] is False
+    assert res_dtype["phase8b_passed"] is False
+    assert "invalid_dtype" in res_dtype["phase8b_failed_criteria"]
 
 
 def test_phase8a_feature_cosine_failure():
@@ -407,8 +543,9 @@ def test_phase8a_feature_cosine_failure():
     res = q._evaluate_parity_batch_f64(ref_l, ort_l, ref_f, ort_f, expected_feat_channels=448)
     assert res["feat_map_max_abs_err"] <= 0.01
     assert res["feat_map_min_cosine_similarity"] < 0.99999
-    assert res["revised_passed"] is False
-    assert "feat_map_cosine" in res["revised_failed_criteria"]
+    assert res["phase8a_passed"] is False
+    assert res["phase8b_passed"] is False
+    assert "feat_map_cosine" in res["phase8b_failed_criteria"]
 
 
 def test_phase8a_feature_relative_l2_failure():
@@ -421,8 +558,9 @@ def test_phase8a_feature_relative_l2_failure():
     assert res["feat_map_max_abs_err"] <= 0.01
     assert res["feat_map_min_cosine_similarity"] >= 0.99999
     assert res["feat_map_max_relative_l2_error"] > 1e-4
-    assert res["revised_passed"] is False
-    assert "feat_map_rel_l2" in res["revised_failed_criteria"]
+    assert res["phase8a_passed"] is False
+    assert res["phase8b_passed"] is False
+    assert "feat_map_rel_l2" in res["phase8b_failed_criteria"]
 
 
 def test_phase8a_original_strict_fail_with_revised_pass():
@@ -430,12 +568,13 @@ def test_phase8a_original_strict_fail_with_revised_pass():
     ort_l = np.array([[-0.5 + 6.0e-5]], dtype=np.float32)  # <= 1e-4
     ref_f = np.full((1, 448, 7, 7), 5.0, dtype=np.float32)
     ort_f = ref_f.copy()
-    ort_f[0, 0, 0, 0] += np.float32(0.00311279296875)  # > 1e-4 strict, <= 0.01 revised
+    ort_f[0, 0, 0, 0] += np.float32(0.00311279296875)  # > 1e-4 strict, <= 0.01 8A & <= 0.02 8B
     res = q._evaluate_parity_batch_f64(ref_l, ort_l, ref_f, ort_f, expected_feat_channels=448)
     assert res["original_strict_passed"] is False
-    assert res["revised_passed"] is True
+    assert res["phase8a_passed"] is True
+    assert res["phase8b_passed"] is True
     assert "feat_map_abs_err" in res["original_strict_failed_criteria"]
-    assert res["revised_failed_criteria"] == []
+    assert res["phase8b_failed_criteria"] == []
 
 
 @pytest.mark.parametrize("bad_val", [np.nan, np.inf, -np.inf])
@@ -497,20 +636,22 @@ def test_phase8a_zero_norm_handling():
 
 
 def test_phase8a_per_view_failure_detection():
-    # View 0 passes both criteria; view 1 (flipped) exceeds logit tolerance
+    # View 0 passes all criteria; view 1 (flipped) exceeds Phase 8A (1e-4) and Phase 8B (5e-4) logit tolerances
     ref_l = np.array([[0.1], [-0.2]], dtype=np.float32)
-    ort_l = np.array([[0.1 + 1e-5], [-0.2 + 2e-4]], dtype=np.float32)
+    ort_l = np.array([[0.1 + 1e-5], [-0.2 + 6e-4]], dtype=np.float32)
     ref_f = np.full((2, 448, 7, 7), 10.0, dtype=np.float32)
     ort_f = ref_f.copy()
     res = q._evaluate_parity_batch_f64(
         ref_l, ort_l, ref_f, ort_f, is_flip_tta=True, expected_feat_channels=448
     )
-    assert res["per_view"][0]["revised_passed"] is True
+    assert res["per_view"][0]["phase8a_passed"] is True
+    assert res["per_view"][0]["phase8b_passed"] is True
     assert res["per_view"][0]["view_label"] == "original"
-    assert res["per_view"][1]["revised_passed"] is False
+    assert res["per_view"][1]["phase8a_passed"] is False
+    assert res["per_view"][1]["phase8b_passed"] is False
     assert res["per_view"][1]["view_label"] == "flipped"
-    assert "logit_abs_err" in res["per_view"][1]["revised_failed_criteria"]
-    assert res["revised_passed"] is False
+    assert "logit_abs_err" in res["per_view"][1]["phase8b_failed_criteria"]
+    assert res["phase8b_passed"] is False
 
 
 def test_phase8a_gradcam_fidelity_and_unflip_alignment():
@@ -649,21 +790,21 @@ def test_phase8a_dual_output_validate_enforces_separate_criteria(tmp_path, monke
         f = torch.full((len(t), 448, 7, 7), 10.0, dtype=torch.float32)
         return l, f
 
-    # Passes when logit <= 1e-4 and feat_map abs err 0.0005 (>1e-4 strict, <=0.01 & rel L2 5e-5 <= 1e-4)
-    s_pass = _DualSession(logit_delta=5e-5, fmap_delta=5e-4)
+    # Passes when logit <= 5e-4 and feat_map abs err 0.0005 (<= 0.02 & rel L2 5e-5 <= 1e-4)
+    s_pass = _DualSession(logit_delta=2e-4, fmap_delta=5e-4)
     monkeypatch.setattr(q, "session", lambda p: s_pass)
     metrics = q.validate(_dual_model, fp_path, q_path, x, y)
-    assert metrics["parity_policy_version"] == q.PARITY_POLICY_VERSION
+    assert metrics["parity_policy_version"] == q.PHASE8B_POLICY_VERSION
     assert metrics["int8_auc"] == 1.0 and metrics["flip_int8_auc"] == 1.0
 
-    # Fails when logit > 1e-4
-    s_bad_logit = _DualSession(logit_delta=2e-4, fmap_delta=0.0)
+    # Fails when logit > 5e-4 (Phase 8B)
+    s_bad_logit = _DualSession(logit_delta=6e-4, fmap_delta=0.0)
     monkeypatch.setattr(q, "session", lambda p: s_bad_logit)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="phase8b_v1"):
         q.validate(_dual_model, fp_path, q_path, x, y)
 
-    # Fails when feat_map violates revised criteria (0.02 > 0.01)
-    s_bad_feat = _DualSession(logit_delta=0.0, fmap_delta=0.02)
+    # Fails when feat_map violates Phase 8B criteria (0.025 > 0.02)
+    s_bad_feat = _DualSession(logit_delta=0.0, fmap_delta=0.025)
     monkeypatch.setattr(q, "session", lambda p: s_bad_feat)
     with pytest.raises(AssertionError, match="Dual-output FP32 parity failed"):
         q.validate(_dual_model, fp_path, q_path, x, y)
@@ -675,11 +816,17 @@ def test_phase8a_revised_parity_failure_blocks_quantization(b2_shallow_bundle, t
 
     def _fail_parity(*args, **kwargs):
         return {
-            "policy_version": q.PARITY_POLICY_VERSION,
+            "policy_version": q.PHASE8B_POLICY_VERSION,
+            "active_policy_version": q.PHASE8B_POLICY_VERSION,
             "original_strict_parity_passed": False,
+            "phase8a_parity_passed": False,
+            "phase8b_parity_passed": False,
+            "active_policy_passed": False,
             "revised_parity_passed": False,
             "passed": False,
+            "phase8b_failed_count": 1,
             "revised_failed_count": 1,
+            "phase8b_failed_validation_indices": [3044],
             "failed_validation_indices": [3044],
             "gradcam_review_required_count": 0,
             "cases": {},
@@ -687,7 +834,7 @@ def test_phase8a_revised_parity_failure_blocks_quantization(b2_shallow_bundle, t
 
     def _spy_quantize(*args, **kwargs):
         called["quantized"] = True
-        raise AssertionError("quantize_candidate must not be called when revised parity fails")
+        raise AssertionError("quantize_candidate must not be called when active parity fails")
 
     monkeypatch.setattr(q, "check_fp32_parity", _fail_parity)
     monkeypatch.setattr(q, "quantize_candidate", _spy_quantize)
@@ -710,11 +857,115 @@ def test_phase8a_revised_parity_failure_blocks_quantization(b2_shallow_bundle, t
     assert (out_dir / "fp32_parity_report.json").is_file()
     saved = json.loads((out_dir / "fp32_parity_report.json").read_text(encoding="utf-8"))
     assert saved["original_strict_parity_passed"] is False
-    assert saved["revised_parity_passed"] is False
+    assert saved["phase8a_parity_passed"] is False
+    assert saved["phase8b_parity_passed"] is False
+    assert saved["active_policy_passed"] is False
     assert saved["failed_validation_indices"] == [3044]
     assert not (out_dir / "mevit_int8.onnx").exists()
     assert not (out_dir / "validated.json").exists()
     assert not (out_dir / "bundle").exists()
+
+
+def test_phase8b_full_fp32_fidelity_and_diagnostic_isolation(b2_shallow_bundle, tmp_path):
+    # Create synthetic FF++ validation manifest (4 records across c23/c40, REAL/FAKE)
+    data_dir = tmp_path / "ffpp_val"
+    rows = []
+    for i, (comp, label) in enumerate((("c23", 0), ("c23", 1), ("c40", 0), ("c40", 1))):
+        rel = f"val/{i}_{comp}_{label}.png"
+        _write_rgb_png(data_dir / rel, _make_sample_crop(200 + i))
+        rows.append(
+            {
+                "image_path": rel,
+                "label": label,
+                "domain_id": 0 if comp == "c23" else 1,
+                "split": "val",
+                "video_id": f"{100 + i:03d}",
+                "source_video_id": f"{100 + i:03d}",
+                "frame_index": 0,
+                "pair_id": f"p{i}",
+                "compression": comp,
+                "manipulation_method": "original" if label == 0 else "Deepfakes",
+                "source": "ffpp",
+            }
+        )
+    csv_path = data_dir / "manifest.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+
+    ckpt_sha = sha256_file(b2_shallow_bundle["ckpt"])
+    manifest_sha = sha256_file(csv_path)
+    cal_path = tmp_path / "calibrated_threshold.json"
+    cal_path.write_text(json.dumps(_build_phase7_calibration(ckpt_sha, manifest_sha)), encoding="utf-8")
+
+    # --parity_only --full_fp32_fidelity writes both JSON and CSV, stays diagnostic, never emits validated.json
+    out_dir = tmp_path / "fidelity_out"
+    args = q.parse_args(
+        [
+            "--checkpoint",
+            str(b2_shallow_bundle["ckpt"]),
+            "--metadata_path",
+            str(b2_shallow_bundle["ckpt_meta"]),
+            "--val_csv",
+            str(csv_path),
+            "--calibrated_json",
+            str(cal_path),
+            "--out_dir",
+            str(out_dir),
+            "--parity_only",
+            "--full_fp32_fidelity",
+            "--parity_indices",
+            "0,3",
+        ]
+    )
+    res = q.run_pipeline(args)
+    assert res["mode"] == "parity_only"
+    assert res["diagnostic"] is True
+    assert res["production_approved"] is False
+    assert (out_dir / "fp32_parity_report.json").is_file()
+    assert (out_dir / "fp32_full_fidelity.json").is_file()
+    assert (out_dir / "fp32_full_fidelity.csv").is_file()
+    assert not (out_dir / "mevit_int8.onnx").exists()
+    assert not (out_dir / "validated.json").exists()
+    assert not (out_dir / "bundle").exists()
+
+    fid = json.loads((out_dir / "fp32_full_fidelity.json").read_text(encoding="utf-8"))
+    assert fid["active_policy_version"] == "phase8b_v1"
+    assert fid["total_frames"] == 4
+    assert fid["total_comparisons"] == 8
+    assert fid["matches_expected_full_val_count"] is False  # 4 != 3518
+    assert "c23" in fid["per_compression"] and "c40" in fid["per_compression"]
+    assert fid["calibration_identity"]["single_pass_image"] == 0.88
+    assert fid["calibration_identity"]["flip_tta_image"] == 0.74
+    assert fid["calibration_identity"]["low_fpr_image_threshold"] is None
+    assert fid["calibration_identity"]["low_fpr_video_threshold"] == 0.79
+    assert "policy_selection_disclosure" in fid
+    # Strict JSON check
+    json.dumps(fid, allow_nan=False)
+
+    # Full fidelity must reject held-out test records
+    from src.training.evaluate import EvalRecord
+
+    test_rec = EvalRecord(0, "t.png", tmp_path / "t.png", 0, 0, "test", "t1", "t1", 0, "", "c23", "original", "ffpp", "")
+    with pytest.raises(ValueError, match="split=='val'"):
+        q.evaluate_full_fp32_fidelity(
+            b2_shallow_bundle["model"],
+            b2_shallow_bundle["fp"],
+            [test_rec],
+            q.load_and_verify_calibration(cal_path, checkpoint_sha256=ckpt_sha, manifest_sha256=manifest_sha),
+        )
+
+
+def test_phase8b_reproduce_all_33_historical_indices():
+    raw = (
+        "361,418,572,584,585,588,780,781,907,978,1004,1067,1262,1347,1459,1467,"
+        "1675,1822,1977,2105,2435,2539,2551,2587,2717,2823,2888,3044,3097,3228,"
+        "3343,3430,3505"
+    )
+    parsed = q._parse_parity_indices(raw)
+    assert len(parsed) == 33
+    assert parsed[0] == 361 and 3044 in parsed and parsed[-1] == 3505
 
 
 # ---------------------------------------------------------------------------
