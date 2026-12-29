@@ -10,6 +10,7 @@ import gc
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 import time
 from typing import Any, Sequence
@@ -22,6 +23,257 @@ from src.data.augmentations import preprocess_for_onnx, preprocess_tta_pair_for_
 SUPPORTED_INPUT_NAMES = ("input_rgb", "rgb")
 EXPECTED_OUTPUT_NAMES = ("logit", "feat_map")
 SUPPORTED_FEATURE_CHANNELS = (352, 448)
+DEFAULT_BUNDLE_REL_DIR = Path("checkpoints") / "onnx"
+BUNDLE_REQUIRED_FILES = (
+    "mevit_int8.onnx",
+    "gradcam_tail.pt.gz",
+    "model_bundle_meta.json",
+    "calibrated_threshold.json",
+    "validated.json",
+)
+ACTIVE_VALIDATION_POLICY = "phase8b_v1"
+EXPECTED_DEPLOYMENT_ZIP_SHA256 = "9077f07f1fd183cb8aa289462d10f71d03d36bbb97eb2021d21ce68aa6d6ccd2"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_bundle_dir(project_root: Path | None = None) -> Path:
+    """Resolve the offline deployment bundle directory independently of CWD.
+
+    Honors the optional ``MEVIT_MODEL_DIR`` environment variable; defaults to
+    ``<project_root>/checkpoints/onnx``.
+    """
+    root = Path(project_root).resolve() if project_root is not None else PROJECT_ROOT
+    override = os.environ.get("MEVIT_MODEL_DIR", "").strip()
+    if override:
+        p = Path(override)
+        return p.resolve() if p.is_absolute() else (root / p).resolve()
+    return (root / DEFAULT_BUNDLE_REL_DIR).resolve()
+
+
+def load_and_verify_deployment_bundle(
+    bundle_dir: str | Path | None = None,
+    *,
+    project_root: Path | None = None,
+) -> dict[str, Any]:
+    """Verify deployment bundle presence, SHA-256 integrity, policy receipts, and ONNX schema.
+
+    Pure-CPU and Torch-free: verifies ``gradcam_tail.pt.gz`` only by SHA-256 without loading
+    Torch or TorchScript. Never alters ``production_approved`` to ``True``.
+    """
+    target_dir = Path(bundle_dir).resolve() if bundle_dir is not None else resolve_bundle_dir(project_root)
+    result: dict[str, Any] = {
+        "bundle_dir": str(target_dir),
+        "status": "missing",
+        "ready": False,
+        "academic_demo_mode": False,
+        "production_approved": False,
+        "target_laptop_latency_approved": False,
+        "missing_files": [],
+        "errors": [],
+        "warnings": [],
+        "model_path": None,
+        "meta_path": None,
+        "calibrated_path": None,
+        "validated_path": None,
+        "tail_path": None,
+        "metadata": None,
+        "validated_receipt": None,
+        "calibrated_thresholds": None,
+        "hashes": {},
+        "io_info": None,
+    }
+
+    if not target_dir.is_dir():
+        result["missing_files"] = list(BUNDLE_REQUIRED_FILES)
+        result["errors"].append(f"Deployment bundle directory not found: {target_dir}")
+        return result
+
+    missing = [name for name in BUNDLE_REQUIRED_FILES if not (target_dir / name).is_file()]
+    if missing:
+        result["missing_files"] = missing
+        result["status"] = "missing"
+        result["errors"].append(f"Missing required deployment bundle file(s): {', '.join(missing)}")
+        return result
+
+    model_path = target_dir / "mevit_int8.onnx"
+    tail_path = target_dir / "gradcam_tail.pt.gz"
+    meta_path = target_dir / "model_bundle_meta.json"
+    cal_path = target_dir / "calibrated_threshold.json"
+    val_path = target_dir / "validated.json"
+    result.update(
+        model_path=str(model_path),
+        tail_path=str(tail_path),
+        meta_path=str(meta_path),
+        calibrated_path=str(cal_path),
+        validated_path=str(val_path),
+    )
+
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        cal = json.loads(cal_path.read_text(encoding="utf-8"))
+        receipt = json.loads(val_path.read_text(encoding="utf-8"))
+        if not (isinstance(meta, dict) and isinstance(cal, dict) and isinstance(receipt, dict)):
+            raise ValueError("Bundle JSON metadata files must all be objects")
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        result["status"] = "invalid"
+        result["errors"].append(f"Failed to parse bundle metadata JSON: {exc}")
+        return result
+
+    result["metadata"] = meta
+    result["validated_receipt"] = receipt
+
+    actual_model_sha = _sha256_file(model_path)
+    actual_tail_sha = _sha256_file(tail_path)
+    actual_cal_sha = _sha256_file(cal_path)
+    result["hashes"] = {
+        "int8_onnx_sha256": actual_model_sha,
+        "gradcam_tail_sha256": actual_tail_sha,
+        "calibration_sha256": actual_cal_sha,
+    }
+
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    # 1. Model, tail, and calibration SHA-256 verification
+    try:
+        _verify_bundle_hashes(model_path, meta)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    receipt_model_sha = receipt.get("sha256")
+    if not isinstance(receipt_model_sha, str) or receipt_model_sha.lower() != actual_model_sha.lower():
+        errors.append(
+            f"validated.json model SHA-256 mismatch: actual={actual_model_sha}, receipt={receipt_model_sha!r}"
+        )
+
+    artifacts = meta.get("artifacts") if isinstance(meta.get("artifacts"), dict) else {}
+    expected_tail_shas = [
+        v for v in (receipt.get("tail_sha256"), artifacts.get("gradcam_tail_sha256")) if isinstance(v, str) and v
+    ]
+    if not expected_tail_shas:
+        errors.append("Missing expected gradcam_tail.pt.gz SHA-256 in validated.json / model_bundle_meta.json")
+    elif any(s.lower() != actual_tail_sha.lower() for s in expected_tail_shas):
+        errors.append(
+            f"gradcam_tail.pt.gz SHA-256 mismatch: actual={actual_tail_sha}, expected={expected_tail_shas[0]}"
+        )
+
+    expected_cal_shas = [
+        v for v in (receipt.get("calibration_sha256"), artifacts.get("calibration_sha256")) if isinstance(v, str) and v
+    ]
+    if not expected_cal_shas:
+        errors.append("Missing expected calibration SHA-256 in validated.json / model_bundle_meta.json")
+    elif any(s.lower() != actual_cal_sha.lower() for s in expected_cal_shas):
+        errors.append(
+            f"calibrated_threshold.json SHA-256 mismatch: actual={actual_cal_sha}, expected={expected_cal_shas[0]}"
+        )
+
+    # 2. Calibration threshold validation (no silent 0.50 fallback)
+    try:
+        meta_thr = _extract_thresholds_from_metadata(meta)
+        cal_thr = _extract_thresholds_from_metadata(cal)
+        if (
+            abs(meta_thr["single_pass"]["image"] - cal_thr["single_pass"]["image"]) > 1e-12
+            or abs(meta_thr["single_pass"]["video"] - cal_thr["single_pass"]["video"]) > 1e-12
+        ):
+            errors.append("Calibration single-pass thresholds differ between model_bundle_meta.json and calibrated_threshold.json")
+        if meta_thr["flip_tta"] and cal_thr["flip_tta"]:
+            if (
+                abs(meta_thr["flip_tta"]["image"] - cal_thr["flip_tta"]["image"]) > 1e-12
+                or abs(meta_thr["flip_tta"]["video"] - cal_thr["flip_tta"]["video"]) > 1e-12
+            ):
+                errors.append("Calibration Flip-TTA thresholds differ between model_bundle_meta.json and calibrated_threshold.json")
+        result["calibrated_thresholds"] = meta_thr
+    except ValueError as exc:
+        errors.append(f"Invalid calibration thresholds: {exc}")
+
+    # 3. Policy & Full FP32 fidelity checks
+    policy_ver = receipt.get("fp32_parity_policy_version")
+    if policy_ver is not None and policy_ver != ACTIVE_VALIDATION_POLICY:
+        errors.append(
+            f"Unexpected FP32 parity policy version in validated.json: {policy_ver!r} (expected {ACTIVE_VALIDATION_POLICY!r})"
+        )
+    if receipt.get("fp32_phase8b_parity_passed") is False or receipt.get("fp32_active_policy_passed") is False:
+        errors.append("validated.json reports failed Phase 8B FP32 parity")
+    if receipt.get("fp32_full_fidelity_completed") is False or receipt.get("fp32_full_fidelity_passed") is False:
+        errors.append("validated.json reports incomplete or failed full FP32 validation fidelity")
+    if receipt.get("diagnostic") is True:
+        errors.append("Diagnostic validation receipt cannot authorize local deployment")
+    if receipt.get("numerical_validation_approved") is False:
+        errors.append("validated.json marks numerical_validation_approved=False")
+
+    # 4. INT8 AUC preservation (< 1.0 percentage point = 0.01 raw AUC)
+    for key_fp, key_q, label in (
+        ("fp32_auc", "int8_auc", "single_pass"),
+        ("flip_fp32_auc", "flip_int8_auc", "flip_tta"),
+    ):
+        fp_auc = receipt.get(key_fp)
+        q_auc = receipt.get(key_q)
+        if isinstance(fp_auc, bool) or isinstance(q_auc, bool) or not isinstance(fp_auc, (int, float)) or not isinstance(q_auc, (int, float)):
+            errors.append(f"validated.json missing valid {key_fp}/{key_q} AUC values")
+            continue
+        if not (math.isfinite(float(fp_auc)) and math.isfinite(float(q_auc))):
+            errors.append(f"validated.json contains nonfinite AUC values for {label}")
+            continue
+        delta_pct = abs(float(fp_auc) - float(q_auc)) * 100.0
+        if not (delta_pct < 1.0):
+            errors.append(f"INT8 AUC preservation gate failed for {label}: delta={delta_pct:.4f} pp (>= 1.0 pp)")
+
+    # 5. ONNX Runtime CPU session schema verification (input, outputs, expected feat_map shape)
+    if not errors:
+        try:
+            sess = _create_cpu_session(model_path, intra_threads=4, inter_threads=1)
+            try:
+                inputs = sess.get_inputs()
+                outputs = sess.get_outputs()
+                in_names = [i.name for i in inputs]
+                out_names = [o.name for o in outputs]
+                if len(inputs) != 1 or in_names[0] not in SUPPORTED_INPUT_NAMES:
+                    errors.append(f"Unsupported ONNX input(s) {in_names!r}")
+                if set(out_names) != set(EXPECTED_OUTPUT_NAMES) or len(out_names) != 2:
+                    errors.append(f"Unexpected ONNX outputs {out_names!r}; expected {list(EXPECTED_OUTPUT_NAMES)}")
+                else:
+                    fmap_out = outputs[out_names.index("feat_map")]
+                    fshape = list(fmap_out.shape)
+                    if len(fshape) != 4 or fshape[2:] != [7, 7] or fshape[1] not in SUPPORTED_FEATURE_CHANNELS:
+                        errors.append(f"Unexpected feat_map output shape {fshape!r}")
+                    result["io_info"] = {
+                        "input_name": in_names[0],
+                        "input_shape": list(inputs[0].shape),
+                        "output_names": out_names,
+                        "feat_map_shape": fshape,
+                        "providers": sess.get_providers(),
+                    }
+            finally:
+                del sess
+                gc.collect()
+        except Exception as exc:
+            errors.append(f"Failed to initialize ONNX Runtime CPU session: {exc}")
+
+    # 6. Respect hardware approval flags without ever overriding production_approved
+    prod_approved = bool(receipt.get("production_approved", False)) and bool(
+        (meta.get("status") or {}).get("production_approved", False)
+    )
+    hw_approved = bool(receipt.get("target_laptop_latency_approved", False))
+    result["production_approved"] = prod_approved
+    result["target_laptop_latency_approved"] = hw_approved
+
+    if errors:
+        result["status"] = "invalid"
+        result["errors"] = errors
+        return result
+
+    if not prod_approved:
+        warnings.append(
+            "Running in explicitly labelled Academic Demonstration Mode: numerical validation receipts are valid, "
+            "but production_approved=False because target Intel Core i5-1135G7 latency benchmarking is pending."
+        )
+        result["status"] = "ready_academic_demo"
+        result["academic_demo_mode"] = True
+    else:
+        result["status"] = "ready_production"
+    result["ready"] = True
+    result["warnings"] = warnings
+    return result
 
 
 def _sha256_file(path: Path) -> str:
@@ -333,8 +585,17 @@ class ONNXDeepfakeEngine:
         crops_rgb_224: Sequence[np.ndarray],
         use_tta: bool | None = None,
         threshold: float | None = None,
+        evidence_frame: str = "closest_to_mean",
     ) -> dict[str, Any]:
-        """Aggregate sampled video face crops via mean probability and frozen video threshold."""
+        """Aggregate sampled video face crops via mean probability and frozen video threshold.
+
+        ``evidence_frame`` supports:
+        - ``"closest_to_mean"`` (default, backward-compatible)
+        - ``"highest_prob"`` (highest fake-probability frame for forensic visual inspection)
+        Aggregate video probability and threshold verdict remain identical in both modes.
+        """
+        if evidence_frame not in ("closest_to_mean", "highest_prob"):
+            raise ValueError(f"Unsupported evidence_frame {evidence_frame!r}; use 'closest_to_mean' or 'highest_prob'")
         if use_tta is None:
             tta_flag = bool(self.default_tta_enabled)
         else:
@@ -353,6 +614,8 @@ class ONNXDeepfakeEngine:
                 "frame_probabilities": [],
                 "frame_count": 0,
                 "representative_index": None,
+                "evidence_selection_mode": evidence_frame,
+                "evidence_fake_probability": None,
                 "feat_map": None,
                 "feature_maps": None,
                 "latency_ms": 0.0,
@@ -371,7 +634,10 @@ class ONNXDeepfakeEngine:
             total_latency_ms += lat
 
         mean_prob = float(np.mean(frame_probs))
-        rep_idx = min(range(len(frame_probs)), key=lambda i: abs(frame_probs[i] - mean_prob))
+        if evidence_frame == "highest_prob":
+            rep_idx = max(range(len(frame_probs)), key=lambda i: frame_probs[i])
+        else:
+            rep_idx = min(range(len(frame_probs)), key=lambda i: abs(frame_probs[i] - mean_prob))
         verdict = "FAKE" if mean_prob >= thr else "REAL"
         return {
             "status": "ok",
@@ -381,6 +647,8 @@ class ONNXDeepfakeEngine:
             "frame_probabilities": frame_probs,
             "frame_count": len(frame_probs),
             "representative_index": rep_idx,
+            "evidence_selection_mode": evidence_frame,
+            "evidence_fake_probability": float(frame_probs[rep_idx]),
             "feat_map": frame_fmaps[rep_idx][:1],
             "feature_maps": frame_fmaps[rep_idx],
             "latency_ms": float(total_latency_ms),

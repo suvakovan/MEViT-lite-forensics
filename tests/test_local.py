@@ -123,30 +123,97 @@ def test_app_two_steps(monkeypatch, tmp_path):
 
     api = MagicMock()
     api.session_state = State()
-    api.columns.return_value = [MagicMock() for _ in range(3)]
-    api.checkbox.return_value = False
+    api.radio.return_value = "Analyze Media"
+    api.toggle.return_value = True
+    api.selectbox.return_value = "auto"
+
+    def _columns(spec):
+        n = spec if isinstance(spec, int) else len(spec)
+        return [MagicMock() for _ in range(n)]
+
+    api.columns.side_effect = _columns
+    # First call: Analyze Media clicked (True); sidebar Clear button is False
+    api.button.side_effect = lambda label, *a, **kw: label == "Analyze Media"
     file = api.file_uploader.return_value
     file.name = "a.png"
     image = png(np.zeros((224, 224, 3), np.uint8))
     file.getvalue.return_value = image
+
     monkeypatch.setattr(ui, "st", api)
     monkeypatch.setattr(ui, "ROOT", tmp_path)
-    monkeypatch.setattr(ui, "save_maps", lambda *a: save_maps(*a, root=tmp_path))
-    monkeypatch.setattr(ui, "save_pdf", lambda *a: save_pdf(*a, root=tmp_path))
-    fake = MagicMock(return_value=(0.6, [image] * 3, "test", [0.6]))
-    monkeypatch.setattr(ui, "analyze", fake)
+    monkeypatch.setattr(
+        ui,
+        "_load_bundle_status",
+        lambda: {
+            "bundle_dir": str(tmp_path / "checkpoints/onnx"),
+            "status": "ready_academic_demo",
+            "ready": True,
+            "academic_demo_mode": True,
+            "production_approved": False,
+            "missing_files": [],
+            "errors": [],
+            "warnings": [],
+            "metadata": {"model_version": "test-v1", "architecture": {"backbone": "efficientnet_b4"}, "quantization": {"mode": "dynamic_linear"}},
+            "validated_receipt": {},
+            "calibrated_thresholds": {
+                "tta_enabled": True,
+                "single_pass": {"image": 0.88, "video": 0.48},
+                "flip_tta": {"image": 0.74, "video": 0.58},
+            },
+            "hashes": {"int8_onnx_sha256": "0" * 64},
+            "io_info": {"providers": ["CPUExecutionProvider"]},
+        },
+    )
+
+    calls = {"count": 0}
+
+    def _fake_run_analysis(**kw):
+        calls["count"] += 1
+        row_id = save_maps(
+            kw["filename"], kw["sha256_hex"], "FAKE", 0.82, image, image, root=tmp_path, filename_suffix="_activation"
+        )
+        return {
+            "status": "ok",
+            "verdict": "FAKE",
+            "fake_probability": 0.82,
+            "threshold_used": 0.74,
+            "model_version": "test-v1",
+            "tta_enabled": True,
+            "media_type": "PNG Image",
+            "is_video": False,
+            "frames_sampled": 1,
+            "frames_analyzed": 1,
+            "inference_latency_ms": 12.0,
+            "total_latency_ms": 25.0,
+            "detector_backend": "haar",
+            "detector_fallback_reason": None,
+            "row_id": row_id,
+            "images": (image, image, image),
+            "frame_results": [],
+            "evidence_frame": {"frame_index": 0, "timestamp_sec": None, "fake_probability": 0.82, "selection_mode": "single_image"},
+            "sha256": kw["sha256_hex"],
+            "metadata": kw["metadata"],
+            "filename": kw["filename"],
+        }
+
+    monkeypatch.setattr(ui, "_run_analysis", _fake_run_analysis)
+    monkeypatch.setattr(ui, "save_pdf", lambda *a, **kw: save_pdf(*a, root=tmp_path))
+
+    # First run clicks Analyze Media -> inserts 1 row with pdf_path=NULL
     ui.main()
+    assert calls["count"] == 1
+    # Second rerun WITHOUT clicking Analyze Media -> must NOT re-run or duplicate row
+    api.button.side_effect = lambda label, *a, **kw: False
     ui.main()
-    fake.assert_called_once()
+    assert calls["count"] == 1
+
     with sqlite3.connect(tmp_path / "data/local_outputs.db") as db:
         assert db.execute("SELECT pdf_path FROM saved_outputs").fetchall() == [(None,)]
-        button = api.download_button.call_args.kwargs
-        button["on_click"](*button["args"])
+        dl_kwargs = api.download_button.call_args.kwargs
+        dl_kwargs["on_click"](*dl_kwargs["args"])
         ui.main()
         rows = db.execute("SELECT pdf_path FROM saved_outputs").fetchall()
-        assert len(rows) == 1 and (tmp_path / rows[0][0]).read_bytes().startswith(
-            b"%PDF"
-        )
+        assert len(rows) == 1 and (tmp_path / rows[0][0]).read_bytes().startswith(b"%PDF")
 
 
 def test_only_saved_outputs(tmp_path):

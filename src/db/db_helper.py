@@ -116,20 +116,36 @@ def list_recent_outputs(limit=20, db_path=DEFAULT_DB) -> list[dict]:
         return [dict(row) for row in rows]
 
 
-def save_maps(name, digest, verdict, probability, gradcam, ela, root=ROOT):
+def save_maps(name, digest, verdict, probability, gradcam, ela, root=ROOT, *, filename_suffix=""):
     from uuid import uuid4
 
     if verdict not in VERDICTS:
         raise sqlite3.IntegrityError("verdict must be REAL, FAKE or NO_FACE")
     root = Path(root).resolve()
     db_path = initialize(root)
-    key = uuid4().hex + ".png"
-    paths = [Path("outputs", folder, key) for folder in ("gradcam", "ela")]
+    if gradcam is None and ela is None:
+        return insert_scan_output(name, digest, verdict, probability, None, None, db_path=db_path)
+    stem = uuid4().hex
+    if filename_suffix:
+        g_name = f"{stem}{filename_suffix}.png"
+        e_name = f"{stem}_ela.png"
+    else:
+        g_name = f"{stem}.png"
+        e_name = f"{stem}.png"
+    paths = [Path("outputs", "gradcam", g_name), Path("outputs", "ela", e_name)]
     try:
         for path, content in zip(paths, (gradcam, ela), strict=True):
-            (root / path).write_bytes(content)
-        return insert_scan_output(name, digest, verdict, probability,
-                                  paths[0], paths[1], db_path=db_path)
+            if content is not None:
+                (root / path).write_bytes(content)
+        return insert_scan_output(
+            name,
+            digest,
+            verdict,
+            probability,
+            paths[0] if gradcam is not None else None,
+            paths[1] if ela is not None else None,
+            db_path=db_path,
+        )
     except Exception:
         for path in paths:
             (root / path).unlink(missing_ok=True)
@@ -150,9 +166,10 @@ def save_pdf(row_id, pdf, root=ROOT):
             row = db.execute(
                 "SELECT gradcam_path,pdf_path FROM saved_outputs WHERE id=?", (row_id,)
             ).fetchone()
-            if not row or not row[0]:
+            if not row:
                 raise LookupError("Missing inference record")
-            relative = Path("outputs", "pdf", Path(row[0]).stem + ".pdf")
+            stem = Path(row[0]).stem if row[0] else uuid4().hex
+            relative = Path("outputs", "pdf", stem + ".pdf")
             if row[1]:
                 previous = (root / row[1]).resolve()
                 if previous.is_relative_to((root / "outputs/pdf").resolve()) and previous.is_file():

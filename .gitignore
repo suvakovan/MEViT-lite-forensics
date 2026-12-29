@@ -12,6 +12,7 @@ __pycache__/
 .ipynb_checkpoints/
 *.db*
 data/*.db
+data/*.db-*
 *.sqlite*
 *.pt
 *.pt.gz
@@ -20,10 +21,12 @@ data/*.db
 *.onnx.data
 *.safetensors
 *.npz
+outputs/
 /models/*
 !/models/.gitkeep
 /data/*
 !/data/.gitkeep
+/checkpoints/onnx/
 /checkpoints/*
 !/checkpoints/.gitkeep
 /outputs/*
@@ -36,6 +39,8 @@ data/*.db
 !/outputs/ela/.gitkeep
 /outputs/pdf/*
 !/outputs/pdf/.gitkeep
+MEViT_Phase8_Deployment.zip
+MEViT_Phase8_Research_Reports.zip
 /ffpp/
 /ffpp_crops/
 /ffpp_crops_*/
