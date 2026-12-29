@@ -4,7 +4,7 @@ Target: **Windows 11 x64**, **Python 3.12 x64**, **16 GB RAM**, CPU-only (no CUD
 
 ## Option A — Standard One-Time Setup (Internet Once)
 
-1. Extract the repository or `MEViT_Offline_CPU_v1.0.zip` into a **non-OneDrive local directory**, e.g. `C:\MEViT-Offline\`.
+1. Extract `MEViT_Offline_App_v1.0.zip` (end-user app) or `MEViT_Offline_Acceptance_v1.0.zip` (engineering tests & benchmarks) into a **non-OneDrive local directory**, e.g. `C:\MEViT-Offline-App\`.
 2. Ensure 64-bit Python 3.12 is installed (`py -3.12 --version`).
 3. Run:
    ```bat

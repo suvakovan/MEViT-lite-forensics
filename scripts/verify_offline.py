@@ -9,10 +9,13 @@ Never modifies Windows networking, firewall, or proxy settings.
 
 from __future__ import annotations
 
+import argparse
+from datetime import datetime, timezone
 from io import BytesIO
 import json
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -142,13 +145,34 @@ def run_offline_verification(out_path: Path | None = None) -> dict[str, Any]:
             checks["explanations"] = {"status": "PENDING", "reason": "Bundle missing"}
             checks["pdf_generation"] = {"status": "PENDING", "reason": "Bundle missing"}
 
-        # 4. Face detector initialization (Haar offline)
+        # 4. Face detector initialization (Haar offline) + independent NO_FACE handling
         with fc_mod.FaceCropper(backend="haar") as cropper:
             det = cropper.crop_face(crop, scale=1.3, out_size=224)
+            blank_img = np.zeros((224, 224, 3), dtype=np.uint8)
+            blank_det = cropper.crop_face(blank_img, scale=1.3, out_size=224)
         checks["face_detector_offline"] = {
             "status": "PASS" if "face_detected" in det else "FAIL",
             "backend": "haar",
         }
+        with tempfile.TemporaryDirectory() as td_nf:
+            tp_nf = Path(td_nf)
+            nf_rid = db_mod.save_maps("blank_no_face.png", int_mod.compute_sha256_bytes(b"blank"), "NO_FACE", None, None, None, root=tp_nf)
+            nf_rows = db_mod.list_recent_outputs(limit=1, db_path=tp_nf / "data/local_outputs.db")
+            nf_ok = (
+                blank_det.get("face_detected") is False
+                and blank_det.get("crop_rgb") is None
+                and float(blank_det.get("confidence", -1.0)) == 0.0
+                and len(nf_rows) == 1
+                and nf_rows[0]["id"] == nf_rid
+                and nf_rows[0]["verdict"] == "NO_FACE"
+                and nf_rows[0]["fake_probability"] is None
+            )
+            checks["no_face_handling"] = {
+                "status": "PASS" if nf_ok else "FAIL",
+                "face_detected": blank_det.get("face_detected"),
+                "crop_is_none": blank_det.get("crop_rgb") is None,
+                "stored_probability_is_none": (nf_rows[0]["fake_probability"] is None) if nf_rows else None,
+            }
 
         # 5. Video sampling offline (synthetic in-memory MP4 via PyAV)
         try:
@@ -240,9 +264,81 @@ def run_offline_verification(out_path: Path | None = None) -> dict[str, Any]:
     return report
 
 
+def _current_git_sha() -> str:
+    try:
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(ROOT), text=True).strip()
+    except Exception:
+        return "unknown"
+
+
+def record_physical_offline_evidence(
+    *,
+    evidence_path: Path,
+    confirmed: bool,
+    result: str = "PASS",
+    environment: str = "",
+    tester_note: str = "",
+    checklist_completed: bool = False,
+) -> dict[str, Any]:
+    """Record explicit manual physical Wi-Fi-off verification evidence.
+
+    Never manufactures evidence: requires confirmed=True and checklist_completed=True
+    for PASS.
+    """
+    if not confirmed:
+        raise ValueError("Manual confirmation (--confirm-manual-wifi-off) is required to record physical offline evidence.")
+    if result not in ("PASS", "FAIL"):
+        raise ValueError(f"Result must be PASS or FAIL, got {result!r}")
+    if result == "PASS" and not checklist_completed:
+        raise ValueError("PASS requires --checklist-completed confirming all manual checklist items passed.")
+
+    payload = {
+        "schema_version": 1,
+        "evidence_type": "manual_physical_wifi_off",
+        "manual_confirmation": True,
+        "checklist_completed": bool(checklist_completed),
+        "result": result,
+        "commit_sha": _current_git_sha(),
+        "verification_date": datetime.now(timezone.utc).isoformat(),
+        "environment": environment or f"Python {sys.version.split()[0]} ({sys.platform})",
+        "tester_note": tester_note,
+    }
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    evidence_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return payload
+
+
 def main() -> int:
-    out_file = ROOT / "acceptance_outputs" / "offline_verification.json"
-    rep = run_offline_verification(out_path=out_file)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--out", type=Path, default=ROOT / "acceptance_outputs" / "offline_verification.json")
+    p.add_argument("--record-physical-offline", action="store_true", help="Record explicit manual Wi-Fi-off evidence.")
+    p.add_argument("--confirm-manual-wifi-off", action="store_true", help="Explicit confirmation that Wi-Fi/Ethernet were physically disconnected.")
+    p.add_argument("--checklist-completed", action="store_true", help="Confirm all manual checklist steps were completed.")
+    p.add_argument("--result", choices=["PASS", "FAIL"], default="PASS")
+    p.add_argument("--environment", default="")
+    p.add_argument("--tester-note", default="")
+    p.add_argument("--evidence-file", type=Path, default=ROOT / "acceptance_outputs" / "physical_offline_verification.json")
+    args = p.parse_args()
+
+    if args.record_physical_offline:
+        if not args.confirm_manual_wifi_off:
+            print("ERROR: Refusing to record physical offline evidence without --confirm-manual-wifi-off.", file=sys.stderr)
+            return 2
+        if args.result == "PASS" and not args.checklist_completed:
+            print("ERROR: Refusing to record PASS without --checklist-completed.", file=sys.stderr)
+            return 2
+        rec = record_physical_offline_evidence(
+            evidence_path=args.evidence_file,
+            confirmed=args.confirm_manual_wifi_off,
+            result=args.result,
+            environment=args.environment,
+            tester_note=args.tester_note,
+            checklist_completed=args.checklist_completed,
+        )
+        print(json.dumps(rec, indent=2))
+        return 0
+
+    rep = run_offline_verification(out_path=args.out)
     print(json.dumps(rep, indent=2))
     return 0 if rep["automated_network_blocked_status"] != "FAIL" else 1
 

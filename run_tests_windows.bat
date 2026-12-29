@@ -10,6 +10,6 @@ if not defined APP_PY (
     exit /b 1
 )
 
-echo Running Phase 9/9A/10 deployment tests with: %APP_PY%
-"%APP_PY%" -m pytest tests/test_phase10_acceptance.py tests/test_phase9a_fixes.py tests/test_phase9_app_modules.py tests/test_local.py -v
+echo Running Phase 9/9A/10/10B deployment tests with: %APP_PY%
+"%APP_PY%" -m pytest tests/test_phase10_acceptance.py tests/test_phase10b_release_integrity.py tests/test_phase9a_fixes.py tests/test_phase9_app_modules.py tests/test_local.py -v
 exit /b %ERRORLEVEL%
