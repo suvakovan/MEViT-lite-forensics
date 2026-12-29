@@ -15,6 +15,8 @@ import logging
 import math
 import os
 from pathlib import Path
+import platform
+import random
 import shutil
 import tempfile
 from typing import Any, Sequence
@@ -60,6 +62,26 @@ LOG = logging.getLogger(__name__)
 EXPECTED_FEAT_CHANNELS = {
     "efficientnet_b4": 448,
     "efficientnet_b2": 352,
+}
+PARITY_POLICY_VERSION = "phase8a_v1"
+ORIGINAL_PARITY_CRITERIA = {
+    "policy": "original_strict",
+    "logit_atol": 1e-4,
+    "logit_rtol": 0.0,
+    "feat_map_atol": 1e-4,
+    "feat_map_rtol": 0.0,
+    "require_finite": True,
+}
+REVISED_PARITY_CRITERIA = {
+    "policy": PARITY_POLICY_VERSION,
+    "logit_atol": 1e-4,
+    "logit_rtol": 0.0,
+    "feat_map_atol": 0.01,
+    "feat_map_min_cosine": 0.99999,
+    "feat_map_max_rel_l2": 1e-4,
+    "gradcam_min_cosine": 0.99,
+    "require_finite": True,
+    "gradcam_both_flat_policy": "review_required",
 }
 PHASE7_REFERENCE_VAL_AUC = {
     "single_pass": 0.797799,
@@ -469,91 +491,899 @@ def export(
     return fp, quant
 
 
+def _json_safe_float(value: Any) -> float | None:
+    """Convert a scalar to a finite JSON-safe float, returning None for NaN/Inf/None."""
+    if value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def _collect_runtime_versions() -> dict[str, Any]:
+    """Record runtime and library versions for parity report reproducibility."""
+    versions: dict[str, Any] = {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "numpy": np.__version__,
+        "onnx": onnx.__version__,
+        "onnxruntime": ort.__version__,
+        "torch": torch.__version__,
+    }
+    try:
+        import timm
+
+        versions["timm"] = getattr(timm, "__version__", None)
+    except Exception:
+        versions["timm"] = None
+    return versions
+
+
+def _vector_metrics_f64(ref: np.ndarray, ort_arr: np.ndarray) -> dict[str, Any]:
+    """Compute float64 error, cosine similarity, and relative L2 metrics with zero-norm safety."""
+    ref_np = np.asarray(ref)
+    ort_np = np.asarray(ort_arr)
+    shape_match = bool(ref_np.shape == ort_np.shape)
+    if not shape_match:
+        return {
+            "shape_match": False,
+            "ref_shape": list(ref_np.shape),
+            "ort_shape": list(ort_np.shape),
+            "finite": False,
+            "max_abs_err": None,
+            "mean_abs_err": None,
+            "cosine_similarity": None,
+            "relative_l2_error": None,
+            "ref_l2_norm": None,
+            "ort_l2_norm": None,
+            "zero_norm_case": "shape_mismatch",
+        }
+
+    r = np.asarray(ref_np, dtype=np.float64).ravel()
+    o = np.asarray(ort_np, dtype=np.float64).ravel()
+    finite = bool(np.isfinite(r).all() and np.isfinite(o).all())
+    if not finite:
+        return {
+            "shape_match": True,
+            "ref_shape": list(ref_np.shape),
+            "ort_shape": list(ort_np.shape),
+            "finite": False,
+            "max_abs_err": None,
+            "mean_abs_err": None,
+            "cosine_similarity": None,
+            "relative_l2_error": None,
+            "ref_l2_norm": None,
+            "ort_l2_norm": None,
+            "zero_norm_case": "nonfinite",
+        }
+
+    if r.size == 0:
+        return {
+            "shape_match": True,
+            "ref_shape": list(ref_np.shape),
+            "ort_shape": list(ort_np.shape),
+            "finite": True,
+            "max_abs_err": 0.0,
+            "mean_abs_err": 0.0,
+            "cosine_similarity": 1.0,
+            "relative_l2_error": 0.0,
+            "ref_l2_norm": 0.0,
+            "ort_l2_norm": 0.0,
+            "zero_norm_case": "empty",
+        }
+
+    diff = r - o
+    abs_diff = np.abs(diff)
+    max_abs = _json_safe_float(abs_diff.max())
+    mean_abs = _json_safe_float(abs_diff.mean())
+    ref_norm = _json_safe_float(np.linalg.norm(r))
+    ort_norm = _json_safe_float(np.linalg.norm(o))
+    diff_norm = _json_safe_float(np.linalg.norm(diff))
+    if any(v is None for v in (max_abs, mean_abs, ref_norm, ort_norm, diff_norm)):
+        return {
+            "shape_match": True,
+            "ref_shape": list(ref_np.shape),
+            "ort_shape": list(ort_np.shape),
+            "finite": False,
+            "max_abs_err": max_abs,
+            "mean_abs_err": mean_abs,
+            "cosine_similarity": None,
+            "relative_l2_error": None,
+            "ref_l2_norm": ref_norm,
+            "ort_l2_norm": ort_norm,
+            "zero_norm_case": "overflow",
+        }
+
+    if ref_norm == 0.0 and ort_norm == 0.0:
+        cos_sim: float | None = 1.0
+        rel_l2: float | None = 0.0
+        zero_case = "both_zero"
+    elif ref_norm == 0.0 and ort_norm > 0.0:
+        cos_sim = None
+        rel_l2 = None
+        zero_case = "ref_zero_ort_nonzero"
+    elif ref_norm > 0.0 and ort_norm == 0.0:
+        cos_sim = None
+        rel_l2 = _json_safe_float(diff_norm / ref_norm)
+        zero_case = "ref_nonzero_ort_zero"
+    else:
+        raw_cos = float(np.dot(r, o) / (ref_norm * ort_norm))
+        cos_sim = _json_safe_float(max(-1.0, min(1.0, raw_cos))) if math.isfinite(raw_cos) else None
+        rel_l2 = _json_safe_float(diff_norm / ref_norm)
+        zero_case = "none"
+
+    return {
+        "shape_match": True,
+        "ref_shape": list(ref_np.shape),
+        "ort_shape": list(ort_np.shape),
+        "finite": True,
+        "max_abs_err": max_abs,
+        "mean_abs_err": mean_abs,
+        "cosine_similarity": cos_sim,
+        "relative_l2_error": rel_l2,
+        "ref_l2_norm": ref_norm,
+        "ort_l2_norm": ort_norm,
+        "zero_norm_case": zero_case,
+    }
+
+
+def _compute_spatial_gradcam_batch_f64(
+    tail: torch.nn.Module,
+    batch_np: np.ndarray,
+    feat_map_np: np.ndarray,
+    *,
+    target_fake: bool,
+) -> np.ndarray:
+    """Compute genuine gradient-based spatial Grad-CAM maps [B, H, W] before visualization."""
+    x_t = torch.from_numpy(np.ascontiguousarray(batch_np, dtype=np.float32))
+    fmap_t = torch.tensor(
+        np.ascontiguousarray(feat_map_np, dtype=np.float32),
+        dtype=torch.float32,
+        requires_grad=True,
+    )
+    with torch.enable_grad():
+        tail_out = tail(x_t, fmap_t)
+        logits = tail_out[0] if isinstance(tail_out, (tuple, list)) else tail_out
+        score = logits.sum() if target_fake else -logits.sum()
+        grad = torch.autograd.grad(score, fmap_t)[0]
+        weights = grad.mean(dim=(2, 3), keepdim=True)
+        cams = (weights * fmap_t.detach()).sum(dim=1).relu()
+    return cams.detach().cpu().numpy().astype(np.float64)
+
+
+def _compare_gradcam_maps_f64(
+    ref_cam: np.ndarray,
+    ort_cam: np.ndarray,
+    *,
+    min_cosine: float = 0.99,
+) -> dict[str, Any]:
+    """Compare spatial float64 Grad-CAM heatmaps before resize/colormap/overlay."""
+    r_arr = np.asarray(ref_cam, dtype=np.float64)
+    o_arr = np.asarray(ort_cam, dtype=np.float64)
+    if r_arr.shape != o_arr.shape:
+        return {
+            "status": "shape_mismatch",
+            "passed": False,
+            "finite": False,
+            "one_sided_flat": False,
+            "both_flat": False,
+            "review_required": False,
+            "cosine_similarity": None,
+            "max_abs_err": None,
+            "mean_abs_err": None,
+            "ref_l2_norm": None,
+            "ort_l2_norm": None,
+        }
+    finite = bool(np.isfinite(r_arr).all() and np.isfinite(o_arr).all())
+    if not finite:
+        return {
+            "status": "nonfinite",
+            "passed": False,
+            "finite": False,
+            "one_sided_flat": False,
+            "both_flat": False,
+            "review_required": False,
+            "cosine_similarity": None,
+            "max_abs_err": None,
+            "mean_abs_err": None,
+            "ref_l2_norm": None,
+            "ort_l2_norm": None,
+        }
+
+    r = r_arr.ravel()
+    o = o_arr.ravel()
+    abs_diff = np.abs(r - o)
+    ref_norm = _json_safe_float(np.linalg.norm(r))
+    ort_norm = _json_safe_float(np.linalg.norm(o))
+    max_abs = _json_safe_float(abs_diff.max()) if abs_diff.size else 0.0
+    mean_abs = _json_safe_float(abs_diff.mean()) if abs_diff.size else 0.0
+    if ref_norm is None or ort_norm is None or max_abs is None or mean_abs is None:
+        return {
+            "status": "nonfinite",
+            "passed": False,
+            "finite": False,
+            "one_sided_flat": False,
+            "both_flat": False,
+            "review_required": False,
+            "cosine_similarity": None,
+            "max_abs_err": max_abs,
+            "mean_abs_err": mean_abs,
+            "ref_l2_norm": ref_norm,
+            "ort_l2_norm": ort_norm,
+        }
+
+    ref_flat = ref_norm == 0.0
+    ort_flat = ort_norm == 0.0
+    if ref_flat != ort_flat:
+        return {
+            "status": "one_sided_flat",
+            "passed": False,
+            "finite": True,
+            "one_sided_flat": True,
+            "both_flat": False,
+            "review_required": False,
+            "cosine_similarity": None,
+            "max_abs_err": max_abs,
+            "mean_abs_err": mean_abs,
+            "ref_l2_norm": ref_norm,
+            "ort_l2_norm": ort_norm,
+        }
+    if ref_flat and ort_flat:
+        return {
+            "status": "both_flat_review_required",
+            "passed": False,
+            "finite": True,
+            "one_sided_flat": False,
+            "both_flat": True,
+            "review_required": True,
+            "cosine_similarity": None,
+            "max_abs_err": max_abs,
+            "mean_abs_err": mean_abs,
+            "ref_l2_norm": ref_norm,
+            "ort_l2_norm": ort_norm,
+        }
+
+    raw_cos = float(np.dot(r, o) / (ref_norm * ort_norm))
+    cos_sim = _json_safe_float(max(-1.0, min(1.0, raw_cos))) if math.isfinite(raw_cos) else None
+    ok = bool(cos_sim is not None and cos_sim >= min_cosine)
+    return {
+        "status": "pass" if ok else "cosine_below_threshold",
+        "passed": ok,
+        "finite": True,
+        "one_sided_flat": False,
+        "both_flat": False,
+        "review_required": False,
+        "cosine_similarity": cos_sim,
+        "max_abs_err": max_abs,
+        "mean_abs_err": mean_abs,
+        "ref_l2_norm": ref_norm,
+        "ort_l2_norm": ort_norm,
+    }
+
+
+def _evaluate_parity_batch_f64(
+    ref_logit: np.ndarray,
+    ort_logit: np.ndarray,
+    ref_fmap: np.ndarray,
+    ort_fmap: np.ndarray,
+    *,
+    batch_np: np.ndarray | None = None,
+    tail: torch.nn.Module | None = None,
+    is_flip_tta: bool = False,
+    orig_atol: float = 1e-4,
+    orig_rtol: float = 0.0,
+    logit_atol: float = 1e-4,
+    logit_rtol: float = 0.0,
+    feat_map_atol: float = 0.01,
+    feat_map_min_cosine: float = 0.99999,
+    feat_map_max_rel_l2: float = 1e-4,
+    gradcam_min_cosine: float = 0.99,
+    expected_feat_channels: int | None = None,
+    calibrated_threshold: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate original strict and Phase 8A revised criteria per sample/view in float64."""
+    ref_l = np.asarray(ref_logit)
+    ort_l = np.asarray(ort_logit)
+    ref_f = np.asarray(ref_fmap)
+    ort_f = np.asarray(ort_fmap)
+
+    if batch_np is not None:
+        batch_size = int(batch_np.shape[0])
+    elif ref_l.ndim >= 1:
+        batch_size = int(ref_l.shape[0])
+    else:
+        batch_size = 1
+
+    logit_shape_ok = bool(ref_l.shape == ort_l.shape and ref_l.ndim >= 1 and ref_l.shape[0] == batch_size)
+    feat_shape_ok = bool(
+        ref_f.shape == ort_f.shape
+        and ref_f.ndim == 4
+        and ref_f.shape[0] == batch_size
+        and ref_f.shape[2:] == (7, 7)
+        and (expected_feat_channels is None or ref_f.shape[1] == expected_feat_channels)
+    )
+
+    per_view: list[dict[str, Any]] = []
+    case_orig_ok = bool(logit_shape_ok and feat_shape_ok)
+    case_rev_ok = bool(logit_shape_ok and feat_shape_ok)
+    case_finite = True
+    failed_criteria: set[str] = set()
+    orig_failed_criteria: set[str] = set()
+    if not logit_shape_ok or not feat_shape_ok:
+        failed_criteria.add("shape_mismatch")
+        orig_failed_criteria.add("shape_mismatch")
+
+    disagree_zero = 0
+    disagree_cal = 0
+
+    for v in range(batch_size):
+        view_l = (
+            _vector_metrics_f64(ref_l[v], ort_l[v])
+            if logit_shape_ok
+            else _vector_metrics_f64(ref_l, ort_l)
+        )
+        view_f = (
+            _vector_metrics_f64(ref_f[v], ort_f[v])
+            if feat_shape_ok
+            else _vector_metrics_f64(ref_f, ort_f)
+        )
+        view_finite = bool(view_l["finite"] and view_f["finite"])
+        if not view_finite:
+            case_finite = False
+
+        v_orig_failed: list[str] = []
+        v_rev_failed: list[str] = []
+        if not logit_shape_ok or not feat_shape_ok:
+            v_orig_failed.append("shape_mismatch")
+            v_rev_failed.append("shape_mismatch")
+        if not view_finite:
+            v_orig_failed.append("nonfinite")
+            v_rev_failed.append("nonfinite")
+
+        l_max = view_l["max_abs_err"]
+        f_max = view_f["max_abs_err"]
+        f_cos = view_f["cosine_similarity"]
+        f_rel = view_f["relative_l2_error"]
+
+        # Original strict criteria (rtol=0, atol=1e-4 for both outputs)
+        if view_finite and logit_shape_ok:
+            ref_lv = np.asarray(ref_l[v], dtype=np.float64)
+            ort_lv = np.asarray(ort_l[v], dtype=np.float64)
+            if not np.allclose(ref_lv, ort_lv, rtol=orig_rtol, atol=orig_atol, equal_nan=False):
+                v_orig_failed.append("logit_abs_err")
+            if not np.allclose(ref_lv, ort_lv, rtol=logit_rtol, atol=logit_atol, equal_nan=False):
+                v_rev_failed.append("logit_abs_err")
+
+        if view_finite and feat_shape_ok:
+            ref_fv = np.asarray(ref_f[v], dtype=np.float64)
+            ort_fv = np.asarray(ort_f[v], dtype=np.float64)
+            if not np.allclose(ref_fv, ort_fv, rtol=orig_rtol, atol=orig_atol, equal_nan=False):
+                v_orig_failed.append("feat_map_abs_err")
+            if f_max is None or f_max > feat_map_atol:
+                v_rev_failed.append("feat_map_abs_err")
+            if f_cos is None or f_cos < feat_map_min_cosine:
+                v_rev_failed.append("feat_map_cosine")
+            if f_rel is None or f_rel > feat_map_max_rel_l2:
+                v_rev_failed.append("feat_map_rel_l2")
+
+        view_disagree_zero = False
+        view_disagree_cal: bool | None = None
+        if view_l["finite"] and logit_shape_ok:
+            r_scalar = float(np.asarray(ref_l[v], dtype=np.float64).mean())
+            o_scalar = float(np.asarray(ort_l[v], dtype=np.float64).mean())
+            view_disagree_zero = bool((r_scalar >= 0.0) != (o_scalar >= 0.0))
+            if view_disagree_zero:
+                disagree_zero += 1
+            if calibrated_threshold is not None:
+                r_prob = float(stable_sigmoid(r_scalar))
+                o_prob = float(stable_sigmoid(o_scalar))
+                view_disagree_cal = bool((r_prob >= calibrated_threshold) != (o_prob >= calibrated_threshold))
+                if view_disagree_cal:
+                    disagree_cal += 1
+
+        v_orig_ok = len(v_orig_failed) == 0
+        v_rev_ok = len(v_rev_failed) == 0
+        if not v_orig_ok:
+            case_orig_ok = False
+            orig_failed_criteria.update(v_orig_failed)
+        if not v_rev_ok:
+            case_rev_ok = False
+            failed_criteria.update(v_rev_failed)
+
+        per_view.append(
+            {
+                "view_index": v,
+                "view_label": ("flipped" if (is_flip_tta and v == 1) else "original") if is_flip_tta else f"sample_{v}",
+                "finite": view_finite,
+                "logit_max_abs_err": l_max,
+                "logit_mean_abs_err": view_l["mean_abs_err"],
+                "feat_map_max_abs_err": f_max,
+                "feat_map_mean_abs_err": view_f["mean_abs_err"],
+                "feat_map_cosine_similarity": f_cos,
+                "feat_map_relative_l2_error": f_rel,
+                "feat_map_zero_norm_case": view_f["zero_norm_case"],
+                "classification_disagreement_logit_0": view_disagree_zero,
+                "classification_disagreement_calibrated": view_disagree_cal,
+                "original_strict_passed": v_orig_ok,
+                "original_strict_failed_criteria": v_orig_failed,
+                "revised_passed": v_rev_ok,
+                "revised_failed_criteria": v_rev_failed,
+            }
+        )
+
+    # Grad-CAM spatial fidelity (replay ONNX feat_map through original differentiable PyTorch tail)
+    gradcam_results: list[dict[str, Any]] = []
+    gradcam_passed: bool | None = None
+    if tail is not None and batch_np is not None:
+        if not feat_shape_ok or not logit_shape_ok or not case_finite:
+            gradcam_passed = False
+            failed_criteria.add("gradcam_skipped_invalid_tensors")
+            gradcam_results.append(
+                {
+                    "status": "invalid_tensors",
+                    "passed": False,
+                    "finite": False,
+                    "one_sided_flat": False,
+                    "both_flat": False,
+                    "review_required": False,
+                    "cosine_similarity": None,
+                    "target_class": None,
+                }
+            )
+        else:
+            ref_l_f64 = np.asarray(ref_l, dtype=np.float64)
+            ort_l_f64 = np.asarray(ort_l, dtype=np.float64)
+            if is_flip_tta and batch_size == 2:
+                ref_prob_mean = float(stable_sigmoid(ref_l_f64.ravel()).mean())
+                target_fake = bool(ref_prob_mean >= 0.5)
+                ref_cams = _compute_spatial_gradcam_batch_f64(tail, batch_np, ref_f, target_fake=target_fake)
+                ort_cams = _compute_spatial_gradcam_batch_f64(tail, batch_np, ort_f, target_fake=target_fake)
+                # Unflip second TTA heatmap before averaging (matches src/explain/gradcam_ela.py)
+                ref_avg = (ref_cams[0] + ref_cams[1, :, ::-1]) / 2.0
+                ort_avg = (ort_cams[0] + ort_cams[1, :, ::-1]) / 2.0
+                cmp_res = _compare_gradcam_maps_f64(ref_avg, ort_avg, min_cosine=gradcam_min_cosine)
+                cmp_res["sample_index"] = "tta_avg"
+                cmp_res["target_class"] = "FAKE" if target_fake else "REAL"
+                cmp_res["unflipped_second_view"] = True
+                gradcam_results.append(cmp_res)
+            else:
+                for i in range(batch_size):
+                    target_fake_i = bool(float(ref_l_f64[i].mean()) >= 0.0)
+                    ref_cam_i = _compute_spatial_gradcam_batch_f64(
+                        tail, batch_np[i : i + 1], ref_f[i : i + 1], target_fake=target_fake_i
+                    )[0]
+                    ort_cam_i = _compute_spatial_gradcam_batch_f64(
+                        tail, batch_np[i : i + 1], ort_f[i : i + 1], target_fake=target_fake_i
+                    )[0]
+                    cmp_res = _compare_gradcam_maps_f64(ref_cam_i, ort_cam_i, min_cosine=gradcam_min_cosine)
+                    cmp_res["sample_index"] = i
+                    cmp_res["target_class"] = "FAKE" if target_fake_i else "REAL"
+                    cmp_res["unflipped_second_view"] = False
+                    gradcam_results.append(cmp_res)
+
+            gradcam_passed = all(g["passed"] for g in gradcam_results)
+            if not gradcam_passed:
+                case_rev_ok = False
+                for g in gradcam_results:
+                    if not g["passed"]:
+                        failed_criteria.add(f"gradcam_{g['status']}")
+
+    # Aggregate case-level summary numbers from per-view metrics
+    l_max_vals = [v["logit_max_abs_err"] for v in per_view if v["logit_max_abs_err"] is not None]
+    l_mean_vals = [v["logit_mean_abs_err"] for v in per_view if v["logit_mean_abs_err"] is not None]
+    f_max_vals = [v["feat_map_max_abs_err"] for v in per_view if v["feat_map_max_abs_err"] is not None]
+    f_mean_vals = [v["feat_map_mean_abs_err"] for v in per_view if v["feat_map_mean_abs_err"] is not None]
+    f_cos_vals = [v["feat_map_cosine_similarity"] for v in per_view if v["feat_map_cosine_similarity"] is not None]
+    f_rel_vals = [v["feat_map_relative_l2_error"] for v in per_view if v["feat_map_relative_l2_error"] is not None]
+    g_cos_vals = [g["cosine_similarity"] for g in gradcam_results if g.get("cosine_similarity") is not None]
+
+    case_disagree_cal: bool | None = None
+    if calibrated_threshold is not None and case_finite and logit_shape_ok:
+        r_mean_p = float(stable_sigmoid(np.asarray(ref_l, dtype=np.float64).ravel()).mean())
+        o_mean_p = float(stable_sigmoid(np.asarray(ort_l, dtype=np.float64).ravel()).mean())
+        case_disagree_cal = bool((r_mean_p >= calibrated_threshold) != (o_mean_p >= calibrated_threshold))
+
+    return {
+        "batch_size": batch_size,
+        "is_flip_tta": bool(is_flip_tta),
+        "finite": case_finite,
+        "logit_shape_ok": logit_shape_ok,
+        "feat_map_shape_ok": feat_shape_ok,
+        "logit_max_abs_err": _json_safe_float(max(l_max_vals)) if l_max_vals else None,
+        "logit_mean_abs_err": _json_safe_float(np.mean(l_mean_vals)) if l_mean_vals else None,
+        "feat_map_max_abs_err": _json_safe_float(max(f_max_vals)) if f_max_vals else None,
+        "feat_map_mean_abs_err": _json_safe_float(np.mean(f_mean_vals)) if f_mean_vals else None,
+        "feat_map_min_cosine_similarity": _json_safe_float(min(f_cos_vals)) if f_cos_vals else None,
+        "feat_map_max_relative_l2_error": _json_safe_float(max(f_rel_vals)) if f_rel_vals else None,
+        "gradcam_min_cosine_similarity": _json_safe_float(min(g_cos_vals)) if g_cos_vals else None,
+        "gradcam_passed": gradcam_passed,
+        "gradcam_one_sided_flat_count": sum(1 for g in gradcam_results if g.get("one_sided_flat")),
+        "gradcam_both_flat_count": sum(1 for g in gradcam_results if g.get("both_flat")),
+        "gradcam_review_required_count": sum(1 for g in gradcam_results if g.get("review_required")),
+        "gradcam": gradcam_results,
+        "per_view": per_view,
+        "classification_disagreements_logit_0": disagree_zero,
+        "classification_disagreements_calibrated": disagree_cal if calibrated_threshold is not None else None,
+        "case_classification_disagreement_calibrated": case_disagree_cal,
+        "original_strict_passed": case_orig_ok,
+        "original_strict_failed_criteria": sorted(orig_failed_criteria),
+        "revised_passed": case_rev_ok,
+        "revised_failed_criteria": sorted(failed_criteria),
+        "passed": case_rev_ok,
+    }
+
+
+def _parse_parity_indices(raw: str | None) -> list[int]:
+    if not raw:
+        return []
+    out: list[int] = []
+    seen: set[int] = set()
+    for token in raw.split(","):
+        tok = token.strip()
+        if not tok:
+            continue
+        try:
+            idx = int(tok)
+        except ValueError as exc:
+            raise ValueError(f"Invalid validation index in --parity_indices: {tok!r}") from exc
+        if idx < 0:
+            raise ValueError(f"Validation index in --parity_indices must be nonnegative, got {idx}")
+        if idx not in seen:
+            seen.add(idx)
+            out.append(idx)
+    return out
+
+
+def select_representative_parity_records(
+    records: Sequence[EvalRecord],
+    *,
+    per_stratum: int = 16,
+    seed: int = 42,
+    explicit_indices: Sequence[int] | None = None,
+) -> list[EvalRecord]:
+    """Deterministically select balanced FF++ validation records with source-video diversity.
+
+    Strata: (c23, REAL), (c23, FAKE), (c40, REAL), (c40, FAKE).
+    Explicit validation indices (e.g. 3044) are always included without duplicating.
+    Never accepts held-out test records.
+    """
+    if per_stratum < 0:
+        raise ValueError("per_stratum must be nonnegative")
+    if any(r.split != "val" for r in records):
+        raise ValueError("Representative parity validation must strictly use split=='val' records only")
+
+    ffpp_records = [r for r in records if r.source == "ffpp"]
+    by_index = {r.index: r for r in records}
+    selected: list[EvalRecord] = []
+    selected_indices: set[int] = set()
+
+    if per_stratum > 0 and ffpp_records:
+        strata = (("c23", 0), ("c23", 1), ("c40", 0), ("c40", 1))
+        for stratum_idx, (comp, label) in enumerate(strata):
+            rng = random.Random(seed + stratum_idx * 1009)
+            groups: dict[str, list[EvalRecord]] = {}
+            for rec in ffpp_records:
+                if rec.compression == comp and rec.label == label:
+                    vid_key = rec.source_video_id or rec.video_id
+                    groups.setdefault(vid_key, []).append(rec)
+            vid_keys = sorted(groups)
+            rng.shuffle(vid_keys)
+            for k in vid_keys:
+                groups[k].sort(key=lambda r: r.index)
+                rng.shuffle(groups[k])
+
+            picked = 0
+            round_pos = 0
+            while picked < per_stratum:
+                added_any = False
+                for k in vid_keys:
+                    items = groups[k]
+                    if round_pos < len(items) and picked < per_stratum:
+                        rec = items[round_pos]
+                        if rec.index not in selected_indices:
+                            selected.append(rec)
+                            selected_indices.add(rec.index)
+                            picked += 1
+                            added_any = True
+                if not added_any:
+                    break
+                round_pos += 1
+
+    if explicit_indices:
+        for req_idx in explicit_indices:
+            if req_idx not in by_index:
+                raise ValueError(f"Requested parity validation index {req_idx} not found in split=='val' records")
+            if req_idx not in selected_indices:
+                selected.append(by_index[req_idx])
+                selected_indices.add(req_idx)
+
+    selected.sort(key=lambda r: r.index)
+    return selected
+
+
 def check_fp32_parity(
     model: CompactMEViT,
     fp_path: Path,
     *,
     rep_crops: Sequence[np.ndarray] | None = None,
+    rep_records: Sequence[EvalRecord] | None = None,
+    explicit_indices: Sequence[int] | None = None,
     seed: int = 42,
     atol: float = 1e-4,
     rtol: float = 0.0,
+    feat_map_atol: float = 0.01,
+    feat_map_min_cosine: float = 0.99999,
+    feat_map_max_rel_l2: float = 1e-4,
+    gradcam_min_cosine: float = 0.99,
+    compute_gradcam: bool = True,
+    expected_feat_channels: int | None = None,
+    checkpoint_sha256: str | None = None,
+    thresholds: dict[str, float] | None = None,
     intra_threads: int = 4,
     inter_threads: int = 1,
 ) -> dict[str, Any]:
-    """Compare PyTorch FP32 and ONNX FP32 on random B=1/2, constant/zero, flip, and crop batches."""
+    """Compare PyTorch FP32 and ONNX FP32 using original strict and Phase 8A revised parity gates.
+
+    Preserves synthetic cases and supports deterministic representative FF++ validation records
+    plus explicit validation index reproduction (e.g. index 3044). All error metrics are computed
+    in float64 per sample/view with safe zero-norm handling and strict JSON serialization.
+    """
     model.cpu().eval()
     rng = np.random.default_rng(seed)
-    cases: list[tuple[str, np.ndarray]] = [
-        ("random_batch_1", rng.random((1, 3, 224, 224), dtype=np.float32)),
-        ("random_batch_2", rng.random((2, 3, 224, 224), dtype=np.float32)),
-        ("zeros_batch_1", np.zeros((1, 3, 224, 224), dtype=np.float32)),
-        ("constant_half_batch_1", np.full((1, 3, 224, 224), 0.5, dtype=np.float32)),
+    explicit_set = set(explicit_indices or ())
+    cases_spec: list[tuple[str, np.ndarray, bool, dict[str, Any]]] = [
+        ("random_batch_1", rng.random((1, 3, 224, 224), dtype=np.float32), False, {"group": "synthetic"}),
+        ("random_batch_2", rng.random((2, 3, 224, 224), dtype=np.float32), False, {"group": "synthetic"}),
+        ("zeros_batch_1", np.zeros((1, 3, 224, 224), dtype=np.float32), False, {"group": "synthetic"}),
+        ("constant_half_batch_1", np.full((1, 3, 224, 224), 0.5, dtype=np.float32), False, {"group": "synthetic"}),
     ]
     base_crop = rng.integers(0, 256, size=(224, 224, 3), dtype=np.uint8)
-    cases.append(("flip_tta_batch_2", preprocess_tta_pair_for_onnx(base_crop)))
-    if rep_crops:
-        for idx, crop in enumerate(rep_crops[:4]):
-            cases.append((f"val_crop_{idx}", preprocess_for_onnx(crop)))
-            if idx == 0:
-                cases.append((f"val_crop_{idx}_flip_tta", preprocess_tta_pair_for_onnx(crop)))
+    cases_spec.append(("flip_tta_batch_2", preprocess_tta_pair_for_onnx(base_crop), True, {"group": "synthetic"}))
 
+    if rep_crops:
+        for idx, crop in enumerate(rep_crops):
+            cases_spec.append(
+                (f"val_crop_{idx}", preprocess_for_onnx(crop), False, {"group": "rep_crop", "view_mode": "single_pass"})
+            )
+            cases_spec.append(
+                (
+                    f"val_crop_{idx}_flip_tta",
+                    preprocess_tta_pair_for_onnx(crop),
+                    True,
+                    {"group": "rep_crop", "view_mode": "flip_tta"},
+                )
+            )
+
+    if rep_records:
+        if any(r.split != "val" for r in rep_records):
+            raise ValueError("check_fp32_parity rep_records must strictly come from split=='val'")
+        for rec in rep_records:
+            crop = _load_crop_rgb(rec.abs_path)
+            stratum = f"{rec.compression}_{'FAKE' if rec.label == 1 else 'REAL'}" if rec.source == "ffpp" else rec.source
+            base_meta = {
+                "group": "representative_val",
+                "validation_index": int(rec.index),
+                "source": rec.source,
+                "compression": rec.compression,
+                "label": int(rec.label),
+                "class_name": "FAKE" if rec.label == 1 else "REAL",
+                "stratum": stratum,
+                "video_id": rec.video_id,
+                "source_video_id": rec.source_video_id,
+                "image_path": rec.image_path,
+                "is_explicit_index": bool(rec.index in explicit_set),
+            }
+            cases_spec.append(
+                (
+                    f"ffpp_val_{rec.index}_{stratum}_single",
+                    preprocess_for_onnx(crop),
+                    False,
+                    {**base_meta, "view_mode": "single_pass"},
+                )
+            )
+            cases_spec.append(
+                (
+                    f"ffpp_val_{rec.index}_{stratum}_flip_tta",
+                    preprocess_tta_pair_for_onnx(crop),
+                    True,
+                    {**base_meta, "view_mode": "flip_tta"},
+                )
+            )
+
+    tail = getattr(model, "tail", None) if compute_gradcam else None
+    if tail is not None and not callable(tail):
+        tail = None
+    if expected_feat_channels is None and hasattr(model, "backbone_name"):
+        expected_feat_channels = EXPECTED_FEAT_CHANNELS.get(getattr(model, "backbone_name"))
+
+    orig_criteria = {
+        **ORIGINAL_PARITY_CRITERIA,
+        "logit_atol": float(atol),
+        "logit_rtol": float(rtol),
+        "feat_map_atol": float(atol),
+        "feat_map_rtol": float(rtol),
+    }
+    rev_criteria = {
+        **REVISED_PARITY_CRITERIA,
+        "logit_atol": float(atol),
+        "logit_rtol": float(rtol),
+        "feat_map_atol": float(feat_map_atol),
+        "feat_map_min_cosine": float(feat_map_min_cosine),
+        "feat_map_max_rel_l2": float(feat_map_max_rel_l2),
+        "gradcam_min_cosine": float(gradcam_min_cosine),
+    }
+
+    fp_sha = sha256_file(fp_path) if Path(fp_path).is_file() else None
     sess = session(fp_path, intra_threads=intra_threads, inter_threads=inter_threads)
     in_name = _input_name_of(sess)
-    report: dict[str, Any] = {
-        "atol": float(atol),
-        "rtol": float(rtol),
-        "input_name": in_name,
-        "cases": {},
-        "max_logit_abs_err": 0.0,
-        "max_feat_map_abs_err": 0.0,
-        "passed": True,
-    }
+
+    cases_out: dict[str, dict[str, Any]] = {}
+    orig_all_passed = True
+    rev_all_passed = True
+    orig_failed_cases: list[str] = []
+    rev_failed_cases: list[str] = []
+    orig_failed_val_indices: set[int] = set()
+    rev_failed_val_indices: set[int] = set()
+
+    all_l_max: list[float] = []
+    all_l_mean: list[float] = []
+    all_f_max: list[float] = []
+    all_f_mean: list[float] = []
+    all_f_cos: list[float] = []
+    all_f_rel: list[float] = []
+    all_g_cos: list[float] = []
+    flat_one_sided = 0
+    flat_both = 0
+    review_required_count = 0
+    gradcam_eval_count = 0
+    nonfinite_case_count = 0
+    disagree_logit_0_views = 0
+    disagree_cal_sp_cases = 0
+    disagree_cal_tta_cases = 0
+
     try:
-        with torch.no_grad():
-            for name, batch in cases:
+        for name, batch, is_flip_tta, meta in cases_spec:
+            with torch.no_grad():
                 ref_logit, ref_fmap = model(torch.from_numpy(batch))
-                ref_logit_np = ref_logit.numpy()
-                ref_fmap_np = ref_fmap.numpy()
-                ort_logit, ort_fmap = sess.run(None, {in_name: batch})
-                finite = bool(
-                    np.isfinite(ref_logit_np).all()
-                    and np.isfinite(ref_fmap_np).all()
-                    and np.isfinite(ort_logit).all()
-                    and np.isfinite(ort_fmap).all()
-                )
-                l_diff = np.abs(ref_logit_np - ort_logit)
-                f_diff = np.abs(ref_fmap_np - ort_fmap)
-                l_max, l_mean = float(l_diff.max()), float(l_diff.mean())
-                f_max, f_mean = float(f_diff.max()), float(f_diff.mean())
-                case_ok = bool(
-                    finite
-                    and np.allclose(ref_logit_np, ort_logit, rtol=rtol, atol=atol, equal_nan=False)
-                    and np.allclose(ref_fmap_np, ort_fmap, rtol=rtol, atol=atol, equal_nan=False)
-                )
-                report["cases"][name] = {
-                    "batch_size": int(batch.shape[0]),
-                    "finite": finite,
-                    "logit_max_abs_err": l_max,
-                    "logit_mean_abs_err": l_mean,
-                    "feat_map_max_abs_err": f_max,
-                    "feat_map_mean_abs_err": f_mean,
-                    "passed": case_ok,
-                }
-                report["max_logit_abs_err"] = max(report["max_logit_abs_err"], l_max)
-                report["max_feat_map_abs_err"] = max(report["max_feat_map_abs_err"], f_max)
-                if not case_ok:
-                    report["passed"] = False
+                ref_logit_np = ref_logit.detach().cpu().numpy()
+                ref_fmap_np = ref_fmap.detach().cpu().numpy()
+            ort_outputs = sess.run(None, {in_name: batch})
+            if len(ort_outputs) != 2:
+                raise ValueError(f"Expected dual ONNX outputs (logit, feat_map), got {len(ort_outputs)}")
+            ort_logit, ort_fmap = ort_outputs
+
+            cal_thr = None
+            if thresholds:
+                cal_thr = thresholds.get("flip_tta_image") if is_flip_tta else thresholds.get("single_pass_image")
+
+            case_res = _evaluate_parity_batch_f64(
+                ref_logit_np,
+                ort_logit,
+                ref_fmap_np,
+                ort_fmap,
+                batch_np=batch,
+                tail=tail,
+                is_flip_tta=is_flip_tta,
+                orig_atol=atol,
+                orig_rtol=rtol,
+                logit_atol=atol,
+                logit_rtol=rtol,
+                feat_map_atol=feat_map_atol,
+                feat_map_min_cosine=feat_map_min_cosine,
+                feat_map_max_rel_l2=feat_map_max_rel_l2,
+                gradcam_min_cosine=gradcam_min_cosine,
+                expected_feat_channels=expected_feat_channels,
+                calibrated_threshold=cal_thr,
+            )
+            case_res.update(meta)
+            cases_out[name] = case_res
+
+            if not case_res["finite"]:
+                nonfinite_case_count += 1
+
+            for v in case_res["per_view"]:
+                if v["logit_max_abs_err"] is not None:
+                    all_l_max.append(v["logit_max_abs_err"])
+                if v["logit_mean_abs_err"] is not None:
+                    all_l_mean.append(v["logit_mean_abs_err"])
+                if v["feat_map_max_abs_err"] is not None:
+                    all_f_max.append(v["feat_map_max_abs_err"])
+                if v["feat_map_mean_abs_err"] is not None:
+                    all_f_mean.append(v["feat_map_mean_abs_err"])
+                if v["feat_map_cosine_similarity"] is not None:
+                    all_f_cos.append(v["feat_map_cosine_similarity"])
+                if v["feat_map_relative_l2_error"] is not None:
+                    all_f_rel.append(v["feat_map_relative_l2_error"])
+
+            for g in case_res["gradcam"]:
+                gradcam_eval_count += 1
+                if g.get("cosine_similarity") is not None:
+                    all_g_cos.append(g["cosine_similarity"])
+            flat_one_sided += int(case_res["gradcam_one_sided_flat_count"])
+            flat_both += int(case_res["gradcam_both_flat_count"])
+            review_required_count += int(case_res["gradcam_review_required_count"])
+
+            disagree_logit_0_views += int(case_res["classification_disagreements_logit_0"])
+            if case_res["case_classification_disagreement_calibrated"] is True:
+                if is_flip_tta:
+                    disagree_cal_tta_cases += 1
+                else:
+                    disagree_cal_sp_cases += 1
+
+            if not case_res["original_strict_passed"]:
+                orig_all_passed = False
+                orig_failed_cases.append(name)
+                if "validation_index" in meta:
+                    orig_failed_val_indices.add(int(meta["validation_index"]))
+            if not case_res["revised_passed"]:
+                rev_all_passed = False
+                rev_failed_cases.append(name)
+                if "validation_index" in meta:
+                    rev_failed_val_indices.add(int(meta["validation_index"]))
     finally:
         del sess
         gc.collect()
-    return report
+
+    return {
+        "policy_version": PARITY_POLICY_VERSION,
+        "atol": float(atol),
+        "rtol": float(rtol),
+        "input_name": in_name,
+        "original_criteria": orig_criteria,
+        "revised_criteria": rev_criteria,
+        "original_strict_parity_passed": bool(orig_all_passed),
+        "revised_parity_passed": bool(rev_all_passed),
+        "passed": bool(rev_all_passed),
+        "total_cases": len(cases_out),
+        "total_views": sum(c["batch_size"] for c in cases_out.values()),
+        "representative_val_count": len(rep_records) if rep_records else 0,
+        "explicit_indices_requested": sorted(explicit_set),
+        "nonfinite_cases": nonfinite_case_count,
+        "max_logit_abs_err": _json_safe_float(max(all_l_max)) if all_l_max else None,
+        "mean_logit_abs_err": _json_safe_float(np.mean(all_l_mean)) if all_l_mean else None,
+        "max_feat_map_abs_err": _json_safe_float(max(all_f_max)) if all_f_max else None,
+        "mean_feat_map_abs_err": _json_safe_float(np.mean(all_f_mean)) if all_f_mean else None,
+        "min_feat_map_cosine_similarity": _json_safe_float(min(all_f_cos)) if all_f_cos else None,
+        "mean_feat_map_cosine_similarity": _json_safe_float(np.mean(all_f_cos)) if all_f_cos else None,
+        "max_feat_map_relative_l2_error": _json_safe_float(max(all_f_rel)) if all_f_rel else None,
+        "mean_feat_map_relative_l2_error": _json_safe_float(np.mean(all_f_rel)) if all_f_rel else None,
+        "gradcam_cases_evaluated": gradcam_eval_count,
+        "min_gradcam_cosine_similarity": _json_safe_float(min(all_g_cos)) if all_g_cos else None,
+        "mean_gradcam_cosine_similarity": _json_safe_float(np.mean(all_g_cos)) if all_g_cos else None,
+        "gradcam_flat_one_sided_count": flat_one_sided,
+        "gradcam_both_flat_count": flat_both,
+        "gradcam_review_required_count": review_required_count,
+        "classification_disagreements": {
+            "views_at_logit_0": disagree_logit_0_views,
+            "single_pass_cases_at_calibrated_threshold": disagree_cal_sp_cases if thresholds else None,
+            "flip_tta_cases_at_calibrated_threshold": disagree_cal_tta_cases if thresholds else None,
+        },
+        "original_strict_failed_count": len(orig_failed_cases),
+        "revised_failed_count": len(rev_failed_cases),
+        "original_strict_failed_cases": orig_failed_cases,
+        "revised_failed_cases": rev_failed_cases,
+        "failed_cases": rev_failed_cases,
+        "original_strict_failed_validation_indices": sorted(orig_failed_val_indices),
+        "failed_validation_indices": sorted(rev_failed_val_indices),
+        "model_hashes": {
+            "checkpoint_sha256": checkpoint_sha256,
+            "fp32_onnx_sha256": fp_sha,
+        },
+        "software_versions": _collect_runtime_versions(),
+        "cases": cases_out,
+    }
 
 
 @torch.no_grad()
 def validate(model, fp, quant, x, y) -> dict[str, Any]:
     """Validate FP32 parity and INT8 AUC gate (< 1.0 percentage point drop).
 
-    Preserves the exact contract expected by ``tests/test_gate.py``.
+    Preserves compatibility with single-output mock fixtures in ``tests/test_gate.py``
+    while enforcing separate Phase 8A logit and feature-map criteria for dual-output models.
     """
     if (
         x.shape != (len(y), 3, 224, 224)
@@ -566,7 +1396,11 @@ def validate(model, fp, quant, x, y) -> dict[str, Any]:
     try:
         in_a = _input_name_of(a)
         in_b = _input_name_of(b)
-        metrics: dict[str, Any] = {"n": int(len(y)), "sha256": sha256(Path(quant).read_bytes()).hexdigest()}
+        metrics: dict[str, Any] = {
+            "n": int(len(y)),
+            "sha256": sha256(Path(quant).read_bytes()).hexdigest(),
+            "parity_policy_version": PARITY_POLICY_VERSION,
+        }
         for use_flip in (False, True):
             scores: list[float] = []
             compressed: list[float] = []
@@ -578,10 +1412,49 @@ def validate(model, fp, quant, x, y) -> dict[str, Any]:
                     raise ValueError("Expected RGB in [0,1]")
                 ref = model(torch.from_numpy(batch))
                 outputs = a.run(None, {in_a: batch})
-                for expected, actual in zip(ref, outputs, strict=True):
+                if len(ref) != len(outputs):
+                    raise ValueError(f"Output count mismatch: ref={len(ref)} vs onnx={len(outputs)}")
+                if len(ref) == 1:
+                    expected = ref[0].detach().numpy()
+                    actual = outputs[0]
                     np.testing.assert_allclose(
-                        expected.detach().numpy(), actual, rtol=0.0, atol=1e-4, equal_nan=False
+                        expected, actual, rtol=0.0, atol=1e-4, equal_nan=False
                     )
+                elif len(ref) == 2:
+                    ref_logit_np = ref[0].detach().cpu().numpy()
+                    ref_fmap_np = ref[1].detach().cpu().numpy()
+                    ort_logit_np, ort_fmap_np = outputs
+                    # Strict logit parity check (rtol=0, atol=1e-4, finite)
+                    np.testing.assert_allclose(
+                        np.asarray(ref_logit_np, dtype=np.float64),
+                        np.asarray(ort_logit_np, dtype=np.float64),
+                        rtol=0.0,
+                        atol=1e-4,
+                        equal_nan=False,
+                    )
+                    pair_eval = _evaluate_parity_batch_f64(
+                        ref_logit_np,
+                        ort_logit_np,
+                        ref_fmap_np,
+                        ort_fmap_np,
+                        is_flip_tta=use_flip,
+                        orig_atol=1e-4,
+                        orig_rtol=0.0,
+                        logit_atol=1e-4,
+                        logit_rtol=0.0,
+                        feat_map_atol=REVISED_PARITY_CRITERIA["feat_map_atol"],
+                        feat_map_min_cosine=REVISED_PARITY_CRITERIA["feat_map_min_cosine"],
+                        feat_map_max_rel_l2=REVISED_PARITY_CRITERIA["feat_map_max_rel_l2"],
+                        gradcam_min_cosine=REVISED_PARITY_CRITERIA["gradcam_min_cosine"],
+                    )
+                    if not pair_eval["revised_passed"]:
+                        raise AssertionError(
+                            f"Dual-output FP32 parity failed (flip={use_flip}): "
+                            f"{pair_eval['revised_failed_criteria']}"
+                        )
+                else:
+                    raise ValueError(f"Unsupported output count {len(ref)}; expected 1 (mock) or 2 (logit, feat_map)")
+
                 for result, dest in (
                     (outputs, scores),
                     (b.run(None, {in_b: batch}), compressed),
@@ -896,15 +1769,39 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Quantization strategy (default: auto compares candidates)",
     )
     p.add_argument("--diagnostic", action="store_true", help="Run diagnostic subset (never issues production approval)")
+    p.add_argument(
+        "--parity_per_stratum",
+        type=int,
+        default=16,
+        help="Representative FF++ validation samples per (c23/c40, REAL/FAKE) stratum for FP32 parity (default: 16)",
+    )
+    p.add_argument(
+        "--parity_indices",
+        type=str,
+        default=None,
+        help="Comma-separated explicit FF++ validation indices to include/reproduce during FP32 parity (e.g. 3044)",
+    )
+    p.add_argument(
+        "--parity_only",
+        action="store_true",
+        help="Run Phase 8A FP32 parity and Grad-CAM fidelity checks only (never quantizes or issues production receipt)",
+    )
     p.add_argument("--export_only", action="store_true", help="Export FP32 + INT8 + tail without validation/benchmark")
     p.add_argument("--benchmark_only", action="store_true", help="Run CPU latency benchmark on existing ONNX files in --out_dir")
     p.add_argument("--verify_only", action="store_true", help="Verify existing ONNX graphs, hashes, and receipt in --out_dir")
     p.add_argument("--dry_run", action="store_true", help="Validate CLI inputs and config without exporting")
     args = p.parse_args(argv)
 
-    mode_flags = sum(bool(x) for x in (args.export_only, args.benchmark_only, args.verify_only))
+    mode_flags = sum(bool(x) for x in (args.export_only, args.parity_only, args.benchmark_only, args.verify_only))
     if mode_flags > 1:
-        p.error("--export_only, --benchmark_only, and --verify_only are mutually exclusive")
+        p.error("--export_only, --parity_only, --benchmark_only, and --verify_only are mutually exclusive")
+    if args.parity_per_stratum < 0:
+        p.error("--parity_per_stratum must be nonnegative")
+    if args.parity_indices is not None:
+        try:
+            _parse_parity_indices(args.parity_indices)
+        except ValueError as exc:
+            p.error(str(exc))
     if args.batch_size < 1:
         p.error("--batch_size must be positive")
     if args.num_workers < 0:
@@ -1003,10 +1900,29 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
 
     is_diagnostic = bool(args.diagnostic or args.max_val_samples > 0)
     max_val = args.max_val_samples if args.max_val_samples > 0 else (500 if args.diagnostic else 0)
+    explicit_parity_indices = _parse_parity_indices(args.parity_indices)
 
-    if not args.export_only:
+    if args.parity_only:
+        manifest = None
+        cal_info = None
+        ffpp_all: list[EvalRecord] = []
+        ffpp_val: list[EvalRecord] = []
+        ai_val: list[EvalRecord] = []
+        train_records: list[EvalRecord] = []
+        if args.val_csv is not None:
+            manifest = load_evaluation_manifest(args.val_csv, splits_to_verify_files={"val"})
+            ffpp_all = [r for r in manifest["splits"]["val"] if r.source == "ffpp"]
+            if args.calibrated_json is not None:
+                cal_info = load_and_verify_calibration(
+                    args.calibrated_json,
+                    checkpoint_sha256=model_info["checkpoint_sha256"],
+                    manifest_sha256=manifest["manifest_sha256"],
+                )
+        elif explicit_parity_indices:
+            raise ValueError("--parity_indices requires --val_csv")
+    elif not args.export_only:
         if args.val_csv is None or args.calibrated_json is None:
-            raise ValueError("Validation requires both --val_csv and --calibrated_json (or pass --export_only)")
+            raise ValueError("Validation requires both --val_csv and --calibrated_json (or pass --export_only / --parity_only)")
         manifest = load_evaluation_manifest(args.val_csv, splits_to_verify_files={"val"})
         cal_info = load_and_verify_calibration(
             args.calibrated_json,
@@ -1020,12 +1936,14 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     else:
         manifest = None
         cal_info = None
+        ffpp_all = []
         ffpp_val = []
         ai_val = []
         train_records = []
 
     fp_path = out_dir / "mevit_fp32.onnx"
-    export_fp32_onnx(model, fp_path, opset=args.opset, input_name=args.input_name)
+    if not (args.parity_only and fp_path.is_file()):
+        export_fp32_onnx(model, fp_path, opset=args.opset, input_name=args.input_name)
     fp_graph_info = verify_onnx_graph(
         fp_path,
         opset=args.opset,
@@ -1034,20 +1952,62 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         model=model,
         expect_srm=model_info["use_srm"],
     )
-    rep_crops = [_load_crop_rgb(r.abs_path) for r in ffpp_val[:4]] if ffpp_val else None
+
+    parity_records: list[EvalRecord] | None = None
+    if ffpp_all:
+        pool = ffpp_val if (not args.parity_only and max_val > 0 and not explicit_parity_indices) else ffpp_all
+        parity_records = select_representative_parity_records(
+            pool,
+            per_stratum=args.parity_per_stratum,
+            seed=args.seed,
+            explicit_indices=explicit_parity_indices,
+        )
+    elif explicit_parity_indices:
+        raise ValueError("--parity_indices specified but no FF++ validation records loaded")
+
+    parity_thresholds = None
+    if cal_info is not None:
+        parity_thresholds = {
+            "single_pass_image": cal_info["single_pass_image"],
+            "flip_tta_image": cal_info["flip_tta_image"],
+        }
+
     parity = check_fp32_parity(
         model,
         fp_path,
-        rep_crops=rep_crops,
+        rep_records=parity_records,
+        explicit_indices=explicit_parity_indices,
         seed=args.seed,
-        atol=1e-4,
-        rtol=0.0,
+        atol=ORIGINAL_PARITY_CRITERIA["logit_atol"],
+        rtol=ORIGINAL_PARITY_CRITERIA["logit_rtol"],
+        feat_map_atol=REVISED_PARITY_CRITERIA["feat_map_atol"],
+        feat_map_min_cosine=REVISED_PARITY_CRITERIA["feat_map_min_cosine"],
+        feat_map_max_rel_l2=REVISED_PARITY_CRITERIA["feat_map_max_rel_l2"],
+        gradcam_min_cosine=REVISED_PARITY_CRITERIA["gradcam_min_cosine"],
+        expected_feat_channels=EXPECTED_FEAT_CHANNELS.get(model_info["backbone"]),
+        checkpoint_sha256=model_info["checkpoint_sha256"],
+        thresholds=parity_thresholds,
         intra_threads=args.intra_threads,
         inter_threads=args.inter_threads,
     )
     _write_json_atomic(out_dir / "fp32_parity_report.json", parity)
-    if not parity["passed"]:
-        raise RuntimeError("FP32 ONNX numerical parity gate failed (atol=1e-4, rtol=0)")
+
+    if args.parity_only:
+        return {
+            "mode": "parity_only",
+            "diagnostic": True,
+            "fp32_graph": fp_graph_info,
+            "fp32_parity": parity,
+        }
+
+    if not parity["revised_parity_passed"]:
+        raise RuntimeError(
+            f"FP32 ONNX revised parity gate ({parity['policy_version']}) failed: "
+            f"{parity['revised_failed_count']} case(s) failed "
+            f"(indices={parity['failed_validation_indices']}, "
+            f"review_required={parity['gradcam_review_required_count']}); "
+            "blocking quantization."
+        )
 
     modes = _candidate_modes(args)
     if args.export_only:
@@ -1181,7 +2141,10 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             "diagnostic": is_diagnostic,
             "model_info": model_info,
             "fp32_graph": fp_graph_info,
-            "fp32_parity_passed": parity["passed"],
+            "fp32_parity_policy_version": parity["policy_version"],
+            "fp32_original_strict_parity_passed": parity["original_strict_parity_passed"],
+            "fp32_revised_parity_passed": parity["revised_parity_passed"],
+            "fp32_parity_passed": parity["revised_parity_passed"],
             "manifest_sha256": manifest["manifest_sha256"],
             "calibration_sha256": cal_info["calibration_sha256"],
             "selected_mode": selected["mode"] if selected else None,
@@ -1218,6 +2181,9 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             "flip_int8_auc": float(fta_v["int8_auc"]),
             "auc_delta_pct": float(sp_v["auc_delta_pct"]),
             "flip_auc_delta_pct": float(fta_v["auc_delta_pct"]),
+            "fp32_parity_policy_version": parity["policy_version"],
+            "fp32_original_strict_parity_passed": parity["original_strict_parity_passed"],
+            "fp32_revised_parity_passed": parity["revised_parity_passed"],
             "diagnostic": is_diagnostic,
             "numerical_validation_approved": bool(not is_diagnostic and selected["eligible"]),
             "production_approved": False,
