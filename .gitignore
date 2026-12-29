@@ -41,6 +41,8 @@ data/*.db
 /ffpp_crops_*/
 /ffpp_data/
 /ffpp_test/
+/eval_outputs/
+/eval_outputs_*/
 /datasets/
 *.mp4
 *.avi
