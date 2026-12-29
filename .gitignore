@@ -39,6 +39,12 @@ outputs/
 !/outputs/ela/.gitkeep
 /outputs/pdf/*
 !/outputs/pdf/.gitkeep
+local_acceptance/
+acceptance_outputs/
+benchmark_outputs/
+release_outputs/
+dist/
+wheelhouse/
 MEViT_Phase8_Deployment.zip
 MEViT_Phase8_Research_Reports.zip
 /ffpp/

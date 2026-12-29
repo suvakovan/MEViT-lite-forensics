@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "project": "Optimized MEViT — Offline Deepfake and AI-Generated Face Detection System",
+  "repository": "https://github.com/suvakovan/MEViT-lite-forensics",
+  "academic": {
+    "student": "Suvakovan S.",
+    "programme": "B.E. Computer Science and Engineering",
+    "institution": "University College of Engineering Kanchipuram",
+    "university": "Anna University",
+    "batch": "2023-2027"
+  },
+  "architecture": {
+    "name": "Compact MEViT-B4",
+    "backbone": "efficientnet_b4",
+    "parameters": 40763624,
+    "srm_filters": 3,
+    "srm_kernel": "5x5 frozen high-pass",
+    "transformer_embed_dim": 512,
+    "transformer_depth": 6,
+    "transformer_heads": 8,
+    "input_shape": ["batch", 3, 224, 224],
+    "onnx_input_name": "input_rgb",
+    "onnx_outputs": ["logit", "feat_map"],
+    "feat_map_shape": ["batch", 448, 7, 7],
+    "binary_mapping": {"REAL": 0, "FAKE": 1},
+    "training_loss": "L_BCE + 0.5 * L_PDL + 0.5 * L_DAL"
+  },
+  "dataset": {
+    "provenance": "user_supplied_kaggle_phase7",
+    "total_images": 33730,
+    "real": 6462,
+    "fake": 27268,
+    "ffpp_crops": 32292,
+    "ai_generated_crops": 1438,
+    "splits": {
+      "train_total": 26118,
+      "val_total": 3695,
+      "test_total": 3917,
+      "ffpp_val": 3518,
+      "ffpp_test": 3658,
+      "ai_train": 1002,
+      "ai_val": 177,
+      "ai_test": 259
+    },
+    "ai_generators": {
+      "FLUX1_dev": 698,
+      "SDXL": 481,
+      "FLUX1_pro_test_only": 259
+    }
+  },
+  "training": {
+    "provenance": "user_supplied_kaggle_phase7",
+    "epochs_completed": 15,
+    "best_epoch": 15,
+    "training_accuracy_pct": 90.6830,
+    "approx_epoch_time_hours": 1.95
+  },
+  "phase7_independent_test_ffpp": {
+    "provenance": "user_supplied_kaggle_phase7",
+    "flip_tta_image": {
+      "overall_roc_auc_pct": 78.92,
+      "c23_roc_auc_pct": 84.51,
+      "c40_roc_auc_pct": 72.89,
+      "overall_balanced_acc_pct": 70.35,
+      "c23_balanced_acc_pct": 74.28,
+      "c40_balanced_acc_pct": 66.42,
+      "fpr_before_calibration_pct": 43.72,
+      "fpr_after_calibration_pct": 34.02
+    },
+    "flip_tta_video": {
+      "overall_roc_auc_pct": 82.84,
+      "c23_roc_auc_pct": 87.09,
+      "c40_roc_auc_pct": 78.63,
+      "overall_balanced_acc_pct": 74.05,
+      "c23_balanced_acc_pct": 75.82,
+      "c40_balanced_acc_pct": 72.28,
+      "fpr_before_calibration_pct": 46.74,
+      "fpr_after_calibration_pct": 35.87
+    },
+    "manipulation_wise_image_roc_auc_pct": {
+      "Deepfakes": 84.41,
+      "Face2Face": 78.94,
+      "FaceSwap": 80.91,
+      "NeuralTextures": 71.45
+    },
+    "manipulation_wise_video_roc_auc_pct": {
+      "Deepfakes": 88.42,
+      "Face2Face": 82.76,
+      "FaceSwap": 84.97,
+      "NeuralTextures": 75.20
+    },
+    "jpeg_stress_flip_tta_image": {
+      "roc_auc_pct": {
+        "stored_baseline": 78.922,
+        "QF100": 78.716,
+        "QF80": 76.661,
+        "QF60": 73.274,
+        "QF40": 69.162
+      },
+      "balanced_acc_pct": {
+        "stored_baseline": 70.347,
+        "QF100": 70.654,
+        "QF80": 69.000,
+        "QF60": 65.738,
+        "QF40": 60.480
+      },
+      "note": "Stored baseline consists of existing JPEG crops; subsequent QF encoding is additional recompression."
+    }
+  },
+  "independent_flux1_pro_fake_only": {
+    "provenance": "user_supplied_kaggle_phase7",
+    "test_samples": 259,
+    "recall_at_0_50_pct": 100.0,
+    "recall_at_0_74_pct": 99.61,
+    "correct_detections": 258,
+    "missed_detections": 1,
+    "metric_scope": "fake_only_recall_not_mixed_class_accuracy"
+  },
+  "calibration_phase7_ffpp_val_only": {
+    "provenance": "verified_from_phase8_research_zip_calibrated_threshold_json",
+    "single_pass_image": 0.88,
+    "single_pass_video": 0.48,
+    "flip_tta_image": 0.74,
+    "flip_tta_video": 0.58,
+    "low_fpr_flip_tta_video": 0.79,
+    "low_fpr_flip_tta_image": null,
+    "low_fpr_image_note": "No candidate threshold in [0.05, 0.95] achieved FPR <= 0.1500 (minimum FPR achieved=0.1648)",
+    "ux_review_band_heuristic": 0.05
+  },
+  "phase8b_onnx_validation": {
+    "provenance": "verified_from_phase8_research_zip",
+    "active_policy": "phase8b_v1",
+    "original_strict_parity_passed": false,
+    "phase8a_parity_passed": false,
+    "phase8b_parity_passed": true,
+    "selected_quantization": "dynamic_linear",
+    "fp32_mib": 155.43,
+    "int8_mib": 101.52,
+    "deployment_bundle_mib": 120.19,
+    "model_size_reduction_pct": 34.68,
+    "rejected_candidates": {
+      "dynamic_conv": {"int8_mib": 39.82, "flip_tta_int8_auc": 0.490472},
+      "static_qdq": {"int8_mib": 40.02, "flip_tta_int8_auc": 0.477413}
+    },
+    "full_fp32_fidelity": {
+      "total_frames": 3518,
+      "total_comparisons": 7036,
+      "max_logit_abs_err": 0.0003914833068847656,
+      "max_prob_abs_err": 4.493510398595468e-05,
+      "max_feat_map_abs_err": 0.011627197265625,
+      "min_feat_map_cosine_similarity": 0.9999999977348263,
+      "max_feat_map_relative_l2_error": 6.734692588880873e-05,
+      "verdict_disagreements": 0,
+      "original_strict_failed_count": 7036,
+      "phase8a_failed_count": 46,
+      "phase8b_failed_count": 0
+    },
+    "int8_vs_fp32_validation": {
+      "single_pass_fp32_auc_pct": 79.779875,
+      "single_pass_int8_auc_pct": 79.777679,
+      "single_pass_auc_delta_pp": 0.002196,
+      "single_pass_agreement_pct": 99.8294,
+      "flip_tta_fp32_auc_pct": 80.739464,
+      "flip_tta_int8_auc_pct": 80.740474,
+      "flip_tta_auc_delta_pp": 0.001010,
+      "flip_tta_agreement_pct": 100.0
+    },
+    "gradcam_parity_check": {
+      "total_cases": 199,
+      "gradcam_evaluations": 200,
+      "min_cosine_similarity": 0.999999786536797,
+      "mean_cosine_similarity": 0.9999999981257907,
+      "flat_heatmaps": 0
+    },
+    "kaggle_cpu_benchmark_user_supplied": {
+      "provenance": "user_supplied_kaggle_phase8",
+      "single_pass_mean_ms": 54.62,
+      "single_pass_p95_ms": 56.76,
+      "flip_tta_mean_ms": 89.72,
+      "flip_tta_p95_ms": 95.12
+    }
+  }
+}
