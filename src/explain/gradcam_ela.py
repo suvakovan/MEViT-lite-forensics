@@ -1,18 +1,25 @@
-"""Explainability utilities: Torch-free Spatial Activation Heatmap, OpenCV ELA, and PNG encoding.
+"""Explainability utilities: Torch-free Spatial Activation Heatmap, OpenCV ELA, and PNG helpers.
 
-The genuine gradient-based ``gradcam()`` helper is preserved for research/export
-environments and lazily imports PyTorch only when explicitly invoked.
-The default offline local application MUST use ``generate_activation_cam_overlay()``
-and MUST label it honestly as "Spatial Activation Heatmap" (NOT Grad-CAM).
+This module contains zero PyTorch imports.
+The default offline local application uses ``generate_activation_cam_overlay()`` and MUST
+label it honestly as "Spatial Activation Heatmap" (NOT class-specific Grad-CAM).
+
+The legacy ``gradcam()`` function delegates to ``src.explain.gradcam_research.gradcam``
+solely for backward compatibility with research/export tests in PyTorch environments.
 """
 
 from __future__ import annotations
 
+import base64
+from io import BytesIO
 import math
 from numbers import Integral, Real
 
 import cv2
 import numpy as np
+from PIL import Image
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def png(rgb: np.ndarray) -> bytes:
@@ -24,6 +31,48 @@ def png(rgb: np.ndarray) -> bytes:
     if not ok:
         raise ValueError("PNG encoding failed")
     return buf.tobytes()
+
+
+def validate_png_bytes(
+    png_bytes: bytes,
+    *,
+    expected_size: tuple[int, int] | None = (224, 224),
+    normalize_rgb: bool = True,
+) -> tuple[bytes, int, int]:
+    """Validate PNG signature, decode safely with Pillow, verify dimensions, and return RGB PNG bytes."""
+    if not isinstance(png_bytes, (bytes, bytearray)) or len(png_bytes) < len(PNG_SIGNATURE):
+        raise ValueError("Evidence image bytes are empty or too short to be a valid PNG.")
+    raw = bytes(png_bytes)
+    if not raw.startswith(PNG_SIGNATURE):
+        raise ValueError("Evidence image bytes lack a valid PNG file signature.")
+    try:
+        with Image.open(BytesIO(raw), formats=["PNG"]) as im:
+            im.load()
+            width, height = im.size
+            if width <= 0 or height <= 0:
+                raise ValueError(f"Decoded PNG has invalid dimensions: ({width}, {height})")
+            if expected_size is not None and (width, height) != expected_size:
+                raise ValueError(f"Expected PNG dimensions {expected_size}, got ({width}, {height})")
+            if normalize_rgb and im.mode != "RGB":
+                out = BytesIO()
+                im.convert("RGB").save(out, format="PNG")
+                raw = out.getvalue()
+            return raw, width, height
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Failed to decode evidence PNG image: {exc}") from exc
+
+
+def png_bytes_to_data_uri(
+    png_bytes: bytes,
+    *,
+    expected_size: tuple[int, int] | None = (224, 224),
+) -> str:
+    """Validate PNG bytes and encode them as an offline embedded base64 data URI."""
+    validated, _, _ = validate_png_bytes(png_bytes, expected_size=expected_size, normalize_rgb=True)
+    encoded = base64.b64encode(validated).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
 
 
 def generate_ela_map(
@@ -141,21 +190,7 @@ def generate_activation_cam_overlay(
 
 
 def gradcam(rgb, batch, features, tail, fake):
-    """Genuine gradient-based Grad-CAM on blocks[-1] via PyTorch tail (research/export only)."""
-    import torch
+    """Backward-compatible delegator to research-only PyTorch Grad-CAM module."""
+    from src.explain.gradcam_research import gradcam as _research_gradcam
 
-    with torch.enable_grad():
-        fmap = torch.tensor(features, dtype=torch.float32, requires_grad=True)
-        logits = tail(torch.from_numpy(batch), fmap)[0]
-        score = logits.sum() if fake else -logits.sum()
-        gradient = torch.autograd.grad(score, fmap)[0]
-        weights = gradient.mean((2, 3), keepdim=True)
-        cams = (weights * fmap.detach()).sum(1).relu().numpy()
-    if not np.isfinite(cams).all():
-        raise ValueError("Nonfinite Grad-CAM")
-    cam = (cams[0] + cams[1, :, ::-1]) / 2 if len(cams) == 2 else cams[0]
-    if cam.max() == 0:
-        return rgb.copy()
-    intensity = cv2.resize(cam / cam.max(), (224, 224))
-    heat = cv2.applyColorMap((255 * intensity).astype(np.uint8), cv2.COLORMAP_JET)
-    return cv2.addWeighted(rgb, 0.55, cv2.cvtColor(heat, cv2.COLOR_BGR2RGB), 0.45, 0)
+    return _research_gradcam(rgb, batch, features, tail, fake)

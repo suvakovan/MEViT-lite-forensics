@@ -541,7 +541,7 @@ def test_streamlit_apptest_navigation_sections():
     at = AppTest.from_file(str(REPO_ROOT / "app" / "streamlit_app.py"))
     at.run(timeout=45)
     assert not at.exception
-    for section_name in ("Analyze Media", "Scan History", "Model Information", "About & Limitations"):
+    for section_name in ("Analyze Media", "Scan History", "Model Information", "About"):
         at.sidebar.radio[0].set_value(section_name).run(timeout=45)
         assert not at.exception
 

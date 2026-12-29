@@ -1,13 +1,14 @@
-"""MEViT Lite Forensics — 100% Offline Windows CPU Streamlit Forensic Dashboard.
+"""MEViT AI Face Forensics — 100% Offline Windows CPU Forensic Dashboard (Phase 9A).
 
 Zero PyTorch, zero Albumentations, zero CUDA, and zero external network calls.
-Uses ONNX Runtime CPUExecutionProvider (intra=4, inter=1) via ``ONNXDeepfakeEngine``.
-Default visualization is an honest Torch-free Spatial Activation Heatmap
-(NOT class-specific gradient-based Grad-CAM).
+Uses ONNX Runtime CPUExecutionProvider (ORT_ENABLE_ALL, intra=4, inter=1) via
+``ONNXDeepfakeEngine`` with safe artifact-fingerprint caching and offline embedded
+base64 PNG data-URI evidence rendering.
 """
 
 from __future__ import annotations
 
+import html
 from io import BytesIO
 from pathlib import Path
 import sys
@@ -31,12 +32,25 @@ from src.db.db_helper import (
     save_maps,
     save_pdf,
 )
-from src.explain.gradcam_ela import generate_activation_cam_overlay, generate_ela_map, png
+from src.explain.gradcam_ela import (
+    generate_activation_cam_overlay,
+    generate_ela_map,
+    png,
+    png_bytes_to_data_uri,
+    validate_png_bytes,
+)
 from src.explain.integrity import compute_sha256_bytes, inspect_metadata, metadata_description
+from src.explain.verdict import (
+    DEFAULT_REVIEW_BAND,
+    REVIEW_BAND_DISCLOSURE,
+    SCORE_DISCLOSURE,
+    evaluate_score_presentation,
+)
 from src.export.onnx_inference import (
     BUNDLE_REQUIRED_FILES,
     EXPECTED_DEPLOYMENT_ZIP_SHA256,
     ONNXDeepfakeEngine,
+    bundle_artifact_fingerprint,
     load_and_verify_deployment_bundle,
     resolve_bundle_dir,
 )
@@ -48,48 +62,187 @@ MAX_VIDEO_SAMPLED_FRAMES = 8
 
 DASHBOARD_CSS = """
 <style>
-.stApp { background-color: #f4f6f9; color: #0f1f38; }
-header[data-testid="stHeader"] { background-color: #f4f6f9; }
-section[data-testid="stSidebar"] { background-color: #ffffff; border-right: 1px solid #dbe2ea; }
-.mevit-hero {
-    background: linear-gradient(135deg, #0f1f38 0%, #16325b 100%);
-    color: #ffffff; padding: 1.25rem 1.5rem; border-radius: 10px;
-    border-bottom: 4px solid #0d9488; margin-bottom: 1rem;
+.stApp {
+    background-color: #f3f6fa;
+    color: #0b192c;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
-.mevit-hero h1 { color: #ffffff; margin: 0; font-size: 1.65rem; font-weight: 700; letter-spacing: -0.01em; }
-.mevit-hero p { color: #cbd5e1; margin: 0.2rem 0 0.7rem 0; font-size: 0.92rem; }
-.mevit-badge-row { display: flex; flex-wrap: wrap; gap: 0.45rem; }
-.mevit-badge {
-    display: inline-flex; align-items: center; gap: 0.3rem;
-    padding: 0.18rem 0.6rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600;
-    background: rgba(255,255,255,0.12); color: #f8fafc; border: 1px solid rgba(255,255,255,0.22);
+header[data-testid="stHeader"] { background-color: #f3f6fa; }
+.block-container {
+    padding-top: 1.1rem;
+    padding-bottom: 1.6rem;
+    max-width: 1260px;
 }
-.mevit-badge-teal { background: rgba(13,148,136,0.28); border-color: #2dd4bf; color: #ccfbf1; }
-.mevit-badge-amber { background: rgba(217,119,6,0.28); border-color: #fbbf24; color: #fef3c7; }
-.mevit-badge-red { background: rgba(220,38,38,0.28); border-color: #f87171; color: #fee2e2; }
-.mevit-badge-green { background: rgba(22,163,74,0.28); border-color: #4ade80; color: #dcfce7; }
-.mevit-verdict {
-    padding: 1rem 1.25rem; border-radius: 8px; background: #ffffff;
-    border: 1px solid #cbd5e1; border-left-width: 6px; margin: 0.75rem 0 1rem 0;
+
+/* Deep navy sidebar */
+section[data-testid="stSidebar"] {
+    background-color: #0b192c;
+    border-right: 1px solid #162b47;
 }
-.mevit-verdict-real { border-left-color: #15803d; }
-.mevit-verdict-fake { border-left-color: #b91c1c; }
-.mevit-verdict-noface { border-left-color: #b45309; }
-.mevit-card {
-    background: #ffffff; border: 1px solid #dbe2ea; border-radius: 8px;
-    padding: 0.9rem 1rem; margin-bottom: 0.85rem;
+section[data-testid="stSidebar"] * { color: #e2e8f0; }
+section[data-testid="stSidebar"] h1,
+section[data-testid="stSidebar"] h2,
+section[data-testid="stSidebar"] h3 { color: #f8fafc; }
+section[data-testid="stSidebar"] [data-testid="stExpander"] {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
 }
-.mevit-disclaimer {
-    background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #1d4ed8;
-    border-radius: 6px; padding: 0.75rem 1rem; font-size: 0.84rem; color: #334155;
-    margin-top: 0.9rem;
+section[data-testid="stSidebar"] hr { border-color: rgba(255, 255, 255, 0.14); }
+section[data-testid="stSidebar"] [data-baseweb="select"] > div {
+    background-color: #132844;
+    border-color: rgba(255, 255, 255, 0.22);
+    color: #f8fafc;
+}
+section[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #f8fafc;
+    border-radius: 10px;
+}
+section[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"]:hover {
+    background-color: rgba(13, 148, 136, 0.35);
+    border-color: #2dd4bf;
+}
+
+/* Primary teal buttons */
+button[kind="primary"], [data-testid="stBaseButton-primary"] {
+    background-color: #0d9488 !important;
+    border-color: #0d9488 !important;
+    color: #ffffff !important;
+    border-radius: 10px !important;
+    font-weight: 600 !important;
+}
+button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover {
+    background-color: #0f766e !important;
+    border-color: #0f766e !important;
+}
+button[kind="secondary"], [data-testid="stBaseButton-secondary"] {
+    border-radius: 10px !important;
+}
+
+/* Sidebar branding & status pills */
+.sb-brand {
+    padding: 0.25rem 0 0.7rem 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    margin-bottom: 0.85rem;
+}
+.sb-brand-title { font-size: 1.3rem; font-weight: 800; color: #ffffff; letter-spacing: 0.01em; line-height: 1.15; }
+.sb-brand-sub { font-size: 0.78rem; color: #94a3b8; margin-top: 0.18rem; }
+.sb-pills { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.65rem; }
+.sb-pill {
+    display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
+    font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em;
+    border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+}
+.sb-pill-teal { background: rgba(13, 148, 136, 0.28); border-color: #2dd4bf; color: #ccfbf1; }
+.sb-pill-green { background: rgba(22, 163, 74, 0.28); border-color: #4ade80; color: #dcfce7; }
+.sb-pill-amber { background: rgba(217, 119, 6, 0.28); border-color: #fbbf24; color: #fef3c7; }
+.sb-pill-red { background: rgba(220, 38, 38, 0.3); border-color: #f87171; color: #fee2e2; }
+
+/* Surfaces & cards */
+.fx-topbar {
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;
+    padding: 0.2rem 0 0.75rem 0; margin-bottom: 0.75rem; border-bottom: 1px solid #d8e1eb;
+}
+.fx-title { font-size: 1.4rem; font-weight: 800; color: #0b192c; margin: 0; line-height: 1.2; }
+.fx-subtitle { font-size: 0.85rem; color: #475569; margin: 0.12rem 0 0 0; }
+.fx-mode-chip {
+    display: inline-flex; align-items: center; gap: 0.35rem;
+    padding: 0.25rem 0.7rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600;
+    background: #fef3c7; color: #92400e; border: 1px solid #fcd34d;
+}
+.fx-mode-chip-green { background: #dcfce7; color: #166534; border-color: #86efac; }
+.fx-card {
+    background: #ffffff; border: 1px solid #d8e1eb; border-radius: 14px;
+    padding: 1rem 1.2rem; margin-bottom: 0.8rem;
+    box-shadow: 0 1px 2px rgba(11, 25, 44, 0.04);
+}
+.fx-verdict-card {
+    background: #ffffff; border: 1px solid #d8e1eb; border-left-width: 6px;
+    border-radius: 14px; padding: 1.05rem 1.25rem; margin-bottom: 0.8rem;
+    box-shadow: 0 1px 3px rgba(11, 25, 44, 0.05);
+}
+.fx-tone-amber { border-left-color: #d97706; }
+.fx-tone-red { border-left-color: #dc2626; }
+.fx-tone-green { border-left-color: #16a34a; }
+.fx-status-pill {
+    display: inline-block; padding: 0.18rem 0.65rem; border-radius: 999px;
+    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+}
+.fx-pill-amber { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+.fx-pill-red { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+.fx-pill-green { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+
+/* Metric tiles (Row 2) */
+.fx-kpi {
+    background: #ffffff; border: 1px solid #d8e1eb; border-radius: 12px;
+    padding: 0.7rem 0.9rem; height: 100%;
+}
+.fx-kpi-label {
+    font-size: 0.71rem; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.04em; color: #64748b; margin-bottom: 0.18rem;
+}
+.fx-kpi-val { font-size: 1.02rem; font-weight: 700; color: #0b192c; line-height: 1.25; overflow-wrap: break-word; }
+.fx-kpi-sub { font-size: 0.72rem; color: #64748b; margin-top: 0.12rem; }
+.fx-sha-box {
+    background: #ffffff; border: 1px solid #d8e1eb; border-radius: 10px;
+    padding: 0.55rem 0.8rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78rem; color: #0b192c; word-break: break-all; white-space: pre-wrap;
+    margin-bottom: 0.65rem;
+}
+.fx-ev-dl-link {
+    display: inline-flex; align-items: center; justify-content: center; width: 100%;
+    padding: 0.42rem 0.75rem; border-radius: 10px; border: 1px solid #cbd5e1;
+    background: #ffffff; color: #0b192c !important; text-decoration: none !important;
+    font-size: 0.85rem; font-weight: 500; box-sizing: border-box;
+    min-height: 2.4rem;
+}
+.fx-ev-dl-link:hover {
+    border-color: #0d9488; color: #0f766e !important; background: #f0fdfa;
+}
+
+/* Evidence panels (Row 3) */
+.fx-ev-figure {
+    background: #ffffff; border: 1px solid #d8e1eb; border-radius: 12px;
+    padding: 0.75rem; margin: 0 0 0.45rem 0;
+}
+.fx-ev-title {
+    font-size: 0.85rem; font-weight: 700; color: #0b192c; margin: 0 0 0.45rem 0;
+}
+.fx-ev-img-wrap {
+    width: 100%; aspect-ratio: 1 / 1; background: #0f172a; border-radius: 8px;
+    overflow: hidden; display: flex; align-items: center; justify-content: center;
+    border: 1px solid #e2e8f0;
+}
+.fx-ev-img-wrap img {
+    width: 100%; height: 100%; object-fit: contain; display: block;
+}
+.fx-ev-caption {
+    font-size: 0.75rem; color: #475569; line-height: 1.35; margin-top: 0.45rem;
+    min-height: 2.05rem;
+}
+.fx-disclaimer {
+    background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #0d9488;
+    border-radius: 8px; padding: 0.65rem 0.9rem; font-size: 0.79rem; color: #334155;
+    margin-top: 0.85rem;
+}
+.fx-preview-wrap {
+    width: 100%; max-height: 300px; background: #f8fafc; border: 1px solid #d8e1eb;
+    border-radius: 10px; overflow: hidden; display: flex; align-items: center;
+    justify-content: center;
+}
+.fx-preview-wrap img {
+    max-width: 100%; max-height: 296px; width: auto; height: auto;
+    object-fit: contain; display: block;
 }
 </style>
 """
 
 SHIELD_SVG = (
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" '
-    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" '
+    'stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" '
     'style="vertical-align:text-bottom;margin-right:6px;">'
     '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
 )
@@ -128,16 +281,53 @@ def _decode_image_bytes(raw: bytes) -> np.ndarray:
         return np.ascontiguousarray(np.asarray(oriented, dtype=np.uint8))
 
 
+def _array_to_preview_data_uri(rgb: np.ndarray, max_dim: int = 640) -> str:
+    """Encode an RGB preview image as an offline base64 PNG data URI (never hits /media)."""
+    h, w = rgb.shape[:2]
+    im = Image.fromarray(rgb, mode="RGB")
+    if max(h, w) > max_dim:
+        im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+    buf = BytesIO()
+    im.save(buf, format="PNG")
+    return png_bytes_to_data_uri(buf.getvalue(), expected_size=im.size)
+
+
+# ---------------------------------------------------------------------------
+# Safe resource caching (zero 101 MiB re-hashing or session creation on reruns)
+# ---------------------------------------------------------------------------
+
+
+@st.cache_resource(show_spinner=False)
+def _verify_bundle_cached(
+    bundle_dir_str: str,
+    project_root_str: str,
+    fingerprint: tuple[tuple[str, int, int], ...],
+) -> dict[str, Any]:
+    """Cache SHA-256 + receipt verification keyed by artifact ``(name, size, mtime_ns)``."""
+    _ = fingerprint
+    return load_and_verify_deployment_bundle(
+        bundle_dir_str,
+        project_root=Path(project_root_str),
+        verify_session=True,
+    )
+
+
 def _load_bundle_status() -> dict[str, Any]:
     bundle_dir = resolve_bundle_dir(ROOT)
-    return load_and_verify_deployment_bundle(bundle_dir, project_root=ROOT)
+    fp = bundle_artifact_fingerprint(bundle_dir, project_root=ROOT)
+    return _verify_bundle_cached(str(bundle_dir), str(ROOT), fp)
 
 
 @st.cache_resource(show_spinner=False)
 def _get_engine(model_path: str, meta_path: str, model_sha: str) -> ONNXDeepfakeEngine:
-    # model_sha participates in the cache key so replaced model files reload cleanly.
     _ = model_sha
     return ONNXDeepfakeEngine(model_path, meta_path=meta_path, intra_threads=4)
+
+
+@st.cache_resource(show_spinner=False)
+def _get_face_cropper(backend: str) -> FaceCropper:
+    """Cache reusable detector instance to avoid reloading Haar/MediaPipe per scan."""
+    return FaceCropper(backend=backend)
 
 
 def _active_thresholds_from_bundle(bundle: dict[str, Any], use_tta: bool) -> tuple[float | None, float | None]:
@@ -147,36 +337,105 @@ def _active_thresholds_from_bundle(bundle: dict[str, Any], use_tta: bool) -> tup
     return block.get("image"), block.get("video")
 
 
-def _render_header(bundle: dict[str, Any]) -> None:
-    if bundle["ready"] and bundle["academic_demo_mode"]:
-        model_badge = '<span class="mevit-badge mevit-badge-amber">Academic Demonstration Mode</span>'
-        ready_badge = '<span class="mevit-badge mevit-badge-green">Model Bundle Verified</span>'
-    elif bundle["ready"]:
-        model_badge = '<span class="mevit-badge mevit-badge-green">Production Approved</span>'
-        ready_badge = '<span class="mevit-badge mevit-badge-green">Model Bundle Verified</span>'
-    elif bundle["status"] == "missing":
-        model_badge = '<span class="mevit-badge mevit-badge-amber">Bundle Missing</span>'
-        ready_badge = '<span class="mevit-badge mevit-badge-amber">Inference Unavailable</span>'
-    else:
-        model_badge = '<span class="mevit-badge mevit-badge-red">Integrity Failed</span>'
-        ready_badge = '<span class="mevit-badge mevit-badge-red">Inference Blocked</span>'
+# ---------------------------------------------------------------------------
+# Reliable offline visual rendering helpers
+# ---------------------------------------------------------------------------
 
-    st.markdown(
+
+def _build_score_gauge_html(pres: dict[str, Any]) -> str:
+    """Build an accessible inline SVG horizontal Manipulation Score gauge (0% to 100%)."""
+    s = pres.get("score")
+    t = pres.get("threshold")
+    if s is None or t is None:
+        return ""
+    s_pct = max(0.0, min(100.0, s * 100.0))
+    t_pct = max(0.0, min(100.0, t * 100.0))
+    b_low = max(0.0, min(100.0, pres["review_band_low"] * 100.0))
+    b_high = max(0.0, min(100.0, pres["review_band_high"] * 100.0))
+    tone = pres["display_tone"]
+    marker_fill = "#d97706" if tone == "amber" else ("#dc2626" if tone == "red" else "#16a34a")
+    score_label_x = max(5.5, min(94.5, s_pct))
+    thr_label_x = max(8.0, min(92.0, t_pct))
+    band_width = max(0.5, b_high - b_low)
+
+    return (
+        f'<div style="margin-top:0.75rem;" role="img" '
+        f'aria-label="Manipulation score {s_pct:.2f} percent, threshold {t_pct:.2f} percent, '
+        f'review band {b_low:.1f} to {b_high:.1f} percent">'
+        f'<div style="display:flex;justify-content:space-between;font-size:0.72rem;color:#64748b;margin-bottom:0.2rem;">'
+        f'<span>0% (Low score)</span>'
+        f'<span style="color:#92400e;font-weight:600;">Review band: {b_low:.1f}%–{b_high:.1f}% (UX heuristic)</span>'
+        f'<span>100% (High score)</span>'
+        f'</div>'
+        f'<svg viewBox="0 0 100 18" preserveAspectRatio="none" style="width:100%;height:30px;display:block;overflow:visible;">'
+        f'<rect x="0" y="6" width="100" height="6" rx="3" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.25"/>'
+        f'<rect x="{b_low:.2f}" y="6" width="{band_width:.2f}" height="6" fill="#fde68a" opacity="0.9"/>'
+        f'<line x1="{t_pct:.2f}" y1="3.2" x2="{t_pct:.2f}" y2="14.8" stroke="#0b192c" stroke-width="0.75"/>'
+        f'<circle cx="{s_pct:.2f}" cy="9" r="2.7" fill="{marker_fill}" stroke="#ffffff" stroke-width="0.65"/>'
+        f'</svg>'
+        f'<div style="position:relative;height:1.15rem;font-size:0.7rem;">'
+        f'<span style="position:absolute;left:{thr_label_x:.2f}%;transform:translateX(-50%);color:#0b192c;font-weight:700;white-space:nowrap;">'
+        f'Threshold {t_pct:.2f}%</span>'
+        f'</div>'
+        f'<div style="font-size:0.74rem;color:{marker_fill};font-weight:700;text-align:right;margin-top:-0.1rem;">'
+        f'Current Score: {s_pct:.2f}% ({html.escape(pres["margin_text"])})'
+        f'</div>'
+        f'</div>'
+    )
+
+
+def _render_evidence_panel(
+    container,
+    png_bytes: bytes,
+    *,
+    title: str,
+    caption: str,
+    download_filename: str,
+    key_prefix: str,
+    expected_size: tuple[int, int] | None = (224, 224),
+) -> bool:
+    """Validate PNG bytes and render an offline embedded base64 data URI evidence card."""
+    safe_title = html.escape(title)
+    safe_caption = html.escape(caption)
+    try:
+        validated_bytes, width, height = validate_png_bytes(
+            png_bytes, expected_size=expected_size, normalize_rgb=True
+        )
+        data_uri = png_bytes_to_data_uri(validated_bytes, expected_size=(width, height))
+    except Exception as exc:
+        container.error(f"Could not render **{title}**: {exc}")
+        return False
+
+    container.markdown(
         f"""
-        <div class="mevit-hero">
-            <h1>{SHIELD_SVG}MEViT Lite Forensics</h1>
-            <p>Offline Deepfake &amp; AI-Generated Face Detection</p>
-            <div class="mevit-badge-row">
-                <span class="mevit-badge mevit-badge-teal">100% Offline</span>
-                <span class="mevit-badge">CPU ExecutionProvider (4 threads)</span>
-                <span class="mevit-badge">Torch-Free Local Build</span>
-                {ready_badge}
-                {model_badge}
+        <figure class="fx-ev-figure">
+            <figcaption class="fx-ev-title">{safe_title}</figcaption>
+            <div class="fx-ev-img-wrap">
+                <img src="{data_uri}" alt="{safe_title}" width="{width}" height="{height}"/>
             </div>
-        </div>
+            <div class="fx-ev-caption">{safe_caption}</div>
+        </figure>
         """,
         unsafe_allow_html=True,
     )
+    safe_dl = html.escape(Path(download_filename).name, quote=True)
+    btn_l, btn_r = container.columns(2)
+    # Offline base64 anchor download bypasses Streamlit 1.60 Starlette /media/*.png HTTP 500 bug.
+    btn_l.markdown(
+        f'<a class="fx-ev-dl-link" href="{data_uri}" download="{safe_dl}" '
+        f'aria-label="Download {safe_title} PNG">PNG</a>',
+        unsafe_allow_html=True,
+    )
+    with btn_r.popover("Enlarge", width="stretch"):
+        st.markdown(
+            f'<div style="text-align:center;">'
+            f'<img src="{data_uri}" alt="{safe_title}" '
+            f'style="width:100%;max-width:448px;height:auto;border-radius:8px;border:1px solid #d8e1eb;"/>'
+            f'<div style="font-size:0.8rem;color:#475569;margin-top:0.4rem;">{safe_title} ({width}×{height} px)</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    return True
 
 
 def _render_bundle_notice(bundle: dict[str, Any]) -> None:
@@ -185,22 +444,43 @@ def _render_bundle_notice(bundle: dict[str, Any]) -> None:
         st.warning(
             f"**Deployment bundle not found** at `{bundle['bundle_dir']}`.\n\n"
             f"Missing file(s): `{missing_str}`.\n\n"
-            f"**Setup instructions:** Extract `MEViT_Phase8_Deployment.zip` "
-            f"(expected SHA-256: `{EXPECTED_DEPLOYMENT_ZIP_SHA256}`) into `checkpoints/onnx/` "
+            f"Extract `MEViT_Phase8_Deployment.zip` "
+            f"(SHA-256: `{EXPECTED_DEPLOYMENT_ZIP_SHA256}`) into `checkpoints/onnx/` "
             f"(or set `MEVIT_MODEL_DIR`). Required files: `{', '.join(BUNDLE_REQUIRED_FILES)}`. "
-            "No predictions or placeholder scores are issued without a verified bundle."
+            "No predictions are issued without a verified bundle."
         )
     elif bundle["status"] == "invalid":
         err_lines = "\n".join(f"- {e}" for e in bundle["errors"])
         st.error(
-            f"**Deployment bundle integrity check failed — inference is blocked.**\n\n{err_lines}\n\n"
-            "Verify the bundle checksums and replace corrupted or unverified files."
+            f"**Deployment bundle integrity check failed — inference is blocked.**\n\n{err_lines}"
         )
-    elif bundle["academic_demo_mode"]:
-        st.info(
-            "**Academic Demonstration Mode:** Numerical validation receipts passed (`phase8b_v1`). "
-            "`production_approved=False` because target Intel Core i5-1135G7 latency benchmarking is still pending."
-        )
+
+
+def _render_topbar(bundle: dict[str, Any]) -> None:
+    if bundle["ready"] and bundle["academic_demo_mode"]:
+        chip_html = '<span class="fx-mode-chip">Academic Demonstration Mode</span>'
+    elif bundle["ready"]:
+        chip_html = '<span class="fx-mode-chip fx-mode-chip-green">Bundle Verified</span>'
+    else:
+        chip_html = '<span class="fx-mode-chip">Inference Unavailable</span>'
+
+    st.markdown(
+        f"""
+        <div class="fx-topbar">
+            <div>
+                <h1 class="fx-title">MEViT AI Face Forensics</h1>
+                <p class="fx-subtitle">Offline Deepfake &amp; AI-Generated Face Analysis</p>
+            </div>
+            <div>{chip_html}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Analysis execution (Stages 3–4, called ONLY on explicit Analyze Media click)
+# ---------------------------------------------------------------------------
 
 
 def _run_analysis(
@@ -213,18 +493,18 @@ def _run_analysis(
     bundle: dict[str, Any],
     use_tta: bool,
     detector_backend: str,
+    review_band: float,
     progress_bar,
     status_box,
 ) -> dict[str, Any]:
-    """Execute Stages 3 and 4 offline and return a structured result payload."""
     t_total_start = time.perf_counter()
     is_video = ext == "mp4"
+    timings: dict[str, float] = {}
 
-    # Stage 3: Preprocessing (Face crop + video sampling)
-    progress_bar.progress(45)
-    status_box.info("Stage 3 / 5 — Decoding media and detecting largest visible face (1.3x expanded crop)...")
+    progress_bar.progress(35)
+    status_box.info("Decoding media and detecting largest visible face (1.3× expanded crop)...")
 
-    sampled_records: list[dict[str, Any]] = []
+    t0 = time.perf_counter()
     if is_video:
         vid_info = sample_video_bytes(raw_bytes, num_frames=MAX_VIDEO_SAMPLED_FRAMES)
         sampled_records = vid_info["frames"]
@@ -233,36 +513,41 @@ def _run_analysis(
         img_rgb = _decode_image_bytes(raw_bytes)
         sampled_records = [{"frame_index": 0, "timestamp_sec": None, "frame_rgb": img_rgb}]
         frames_sampled = 1
+    timings["decode_ms"] = (time.perf_counter() - t0) * 1000.0
 
+    t0 = time.perf_counter()
+    cropper = _get_face_cropper(detector_backend)
+    active_backend = str(cropper.backend or detector_backend)
+    fallback_reason = cropper.fallback_reason
     valid_crops: list[dict[str, Any]] = []
-    active_backend = detector_backend
-    fallback_reason: str | None = None
-    with FaceCropper(backend=detector_backend) as cropper:
-        active_backend = str(cropper.backend or detector_backend)
-        fallback_reason = cropper.fallback_reason
-        for rec in sampled_records:
-            det = cropper.crop_face(rec["frame_rgb"], scale=1.3, out_size=224)
-            if det["face_detected"] and det["crop_rgb"] is not None:
-                valid_crops.append(
-                    {
-                        "frame_index": rec["frame_index"],
-                        "timestamp_sec": rec["timestamp_sec"],
-                        "crop_rgb": det["crop_rgb"],
-                        "bbox": det["bbox"],
-                        "det_confidence": det["confidence"],
-                    }
-                )
+    for rec in sampled_records:
+        det = cropper.crop_face(rec["frame_rgb"], scale=1.3, out_size=224)
+        if det["face_detected"] and det["crop_rgb"] is not None:
+            valid_crops.append(
+                {
+                    "frame_index": rec["frame_index"],
+                    "timestamp_sec": rec["timestamp_sec"],
+                    "crop_rgb": det["crop_rgb"],
+                    "bbox": det["bbox"],
+                    "det_confidence": det["confidence"],
+                }
+            )
+    timings["detect_crop_ms"] = (time.perf_counter() - t0) * 1000.0
 
     if not valid_crops:
-        total_ms = (time.perf_counter() - t_total_start) * 1000.0
+        t_db = time.perf_counter()
         row_id = save_maps(filename, sha256_hex, "NO_FACE", None, None, None, root=ROOT)
+        timings["sqlite_ms"] = (time.perf_counter() - t_db) * 1000.0
+        total_ms = (time.perf_counter() - t_total_start) * 1000.0
+        timings["total_ms"] = total_ms
         progress_bar.progress(100)
-        status_box.warning("Stage 5 / 5 — Complete: No human face detected.")
+        status_box.warning("Analysis complete: No human face detected.")
         return {
             "status": "no_face",
             "verdict": "NO_FACE",
             "fake_probability": None,
             "threshold_used": None,
+            "review_band": review_band,
             "model_version": (bundle.get("metadata") or {}).get("model_version", "N/A"),
             "tta_enabled": bool(use_tta),
             "media_type": "MP4 Video" if is_video else f"{ext.upper()} Image",
@@ -271,6 +556,7 @@ def _run_analysis(
             "frames_analyzed": 0,
             "inference_latency_ms": 0.0,
             "total_latency_ms": total_ms,
+            "timings": timings,
             "detector_backend": active_backend,
             "detector_fallback_reason": fallback_reason,
             "row_id": row_id,
@@ -280,11 +566,13 @@ def _run_analysis(
             "sha256": sha256_hex,
             "metadata": metadata,
             "filename": filename,
+            "pdf_bytes": None,
+            "pdf_saved_path": None,
+            "pdf_filename": None,
         }
 
-    # Stage 4: CPU ONNX Runtime inference
-    progress_bar.progress(72)
-    status_box.info("Stage 4 / 5 — Running CPU-only ONNX Runtime inference and generating visualizations...")
+    progress_bar.progress(70)
+    status_box.info("Running CPU-only ONNX Runtime inference and generating visual evidence...")
 
     engine = _get_engine(
         bundle["model_path"],
@@ -306,7 +594,7 @@ def _run_analysis(
             {
                 "frame_index": valid_crops[i]["frame_index"],
                 "timestamp_sec": valid_crops[i]["timestamp_sec"],
-                "fake_probability": float(prob),
+                "manipulation_score": float(prob),
                 "is_evidence_frame": (i == rep_idx),
             }
             for i, prob in enumerate(pred["frame_probabilities"])
@@ -314,7 +602,7 @@ def _run_analysis(
         evidence_info = {
             "frame_index": ev["frame_index"],
             "timestamp_sec": ev["timestamp_sec"],
-            "fake_probability": float(pred["evidence_fake_probability"]),
+            "manipulation_score": float(pred["evidence_fake_probability"]),
             "selection_mode": "highest_prob",
         }
     else:
@@ -325,20 +613,26 @@ def _run_analysis(
         evidence_info = {
             "frame_index": 0,
             "timestamp_sec": None,
-            "fake_probability": float(pred["fake_probability"]),
+            "manipulation_score": float(pred["fake_probability"]),
             "selection_mode": "single_image",
         }
+    timings["inference_ms"] = float(pred["latency_ms"])
 
-    # Torch-free visualizations: Spatial Activation Heatmap (NOT Grad-CAM) + OpenCV ELA Q90
+    t0 = time.perf_counter()
     activation_rgb = generate_activation_cam_overlay(ev_crop, ev_fmaps, alpha=0.45)
+    timings["activation_cam_ms"] = (time.perf_counter() - t0) * 1000.0
+
+    t0 = time.perf_counter()
     ela_rgb = generate_ela_map(ev_crop, jpeg_quality=90, out_size=224)
+    timings["ela_ms"] = (time.perf_counter() - t0) * 1000.0
+
+    t0 = time.perf_counter()
     crop_png = png(ev_crop)
     act_png = png(activation_rgb)
     ela_png = png(ela_rgb)
+    timings["png_encode_ms"] = (time.perf_counter() - t0) * 1000.0
 
-    total_ms = (time.perf_counter() - t_total_start) * 1000.0
-
-    # Save visual maps before inserting into SQLite (single table saved_outputs, pdf_path=NULL)
+    t0 = time.perf_counter()
     row_id = save_maps(
         filename,
         sha256_hex,
@@ -349,15 +643,21 @@ def _run_analysis(
         root=ROOT,
         filename_suffix="_activation",
     )
+    timings["sqlite_ms"] = (time.perf_counter() - t0) * 1000.0
+
+    total_ms = (time.perf_counter() - t_total_start) * 1000.0
+    timings["total_ms"] = total_ms
 
     progress_bar.progress(100)
-    status_box.success("Stage 5 / 5 — Analysis complete and recorded to local SQLite history.")
+    status_box.empty()
+    progress_bar.empty()
 
     return {
         "status": "ok",
         "verdict": pred["verdict"],
         "fake_probability": float(pred["fake_probability"]),
         "threshold_used": float(pred["threshold_used"]),
+        "review_band": review_band,
         "model_version": pred["model_version"],
         "tta_enabled": bool(pred["tta_enabled"]),
         "media_type": "MP4 Video" if is_video else f"{ext.upper()} Image",
@@ -366,6 +666,7 @@ def _run_analysis(
         "frames_analyzed": len(valid_crops),
         "inference_latency_ms": float(pred["latency_ms"]),
         "total_latency_ms": float(total_ms),
+        "timings": timings,
         "detector_backend": active_backend,
         "detector_fallback_reason": fallback_reason,
         "row_id": row_id,
@@ -375,143 +676,14 @@ def _run_analysis(
         "sha256": sha256_hex,
         "metadata": metadata,
         "filename": filename,
+        "pdf_bytes": None,
+        "pdf_saved_path": None,
+        "pdf_filename": None,
     }
 
 
-def _render_metadata_panel(sha256_hex: str, metadata: dict[str, Any], prior_scans: list[dict[str, Any]]) -> None:
-    st.markdown("##### Stage 2 — File Integrity & Metadata Signals")
-    st.code(sha256_hex, language=None)
-    if prior_scans:
-        latest = prior_scans[0]
-        st.caption(
-            f"Previous scan found in local database: Scan ID #{latest['id']} "
-            f"({latest['verdict']}, {latest['created_at']}). Running a new analysis creates a new scan record."
-        )
-    c1, c2, c3, c4 = st.columns(4)
-    exif = metadata.get("exif") or {}
-    c1.metric("EXIF Status", metadata.get("status", "metadata_unavailable"))
-    c2.metric("Camera", f"{exif.get('Make', 'N/A')} {exif.get('Model', '')}".strip() or "N/A")
-    c3.metric("Software", exif.get("Software", "N/A"))
-    c4.metric("C2PA Marker", "Present (unverified)" if metadata.get("c2pa_marker_present") else "Not found")
-    if exif.get("DateTimeOriginal"):
-        st.caption(f"Original Timestamp: `{exif['DateTimeOriginal']}`")
-    keywords = metadata.get("xmp_hits") or metadata.get("keywords") or []
-    st.caption(
-        f"{metadata_description(metadata)} "
-        f"XMP / Keyword hits: `{', '.join(keywords) if keywords else 'None'}`. "
-        "Missing metadata does not imply manipulation, and markers are unverified indicators that never override the model verdict."
-    )
-
-
-def _render_results(scan: dict[str, Any], bundle: dict[str, Any]) -> None:
-    verdict = scan["verdict"]
-    css_cls = (
-        "mevit-verdict-fake"
-        if verdict == "FAKE"
-        else ("mevit-verdict-real" if verdict == "REAL" else "mevit-verdict-noface")
-    )
-    v_label = "NO FACE" if verdict == "NO_FACE" else verdict
-    color = "#b91c1c" if verdict == "FAKE" else ("#15803d" if verdict == "REAL" else "#b45309")
-
-    if verdict == "NO_FACE":
-        st.markdown(
-            f"""
-            <div class="mevit-verdict {css_cls}">
-                <div style="font-size:1.85rem;font-weight:800;color:{color};">{v_label}</div>
-                <div style="font-size:0.95rem;color:#334155;margin-top:0.25rem;">
-                    No human face detected. Analysis requires a visible human face.
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.caption(
-            f"Scan ID #{scan['row_id']} saved with `NO_FACE` verdict and `NULL` probability. "
-            f"Detector backend: `{scan['detector_backend']}`. Total time: `{scan['total_latency_ms']:.1f} ms`."
-        )
-    else:
-        prob_pct = scan["fake_probability"] * 100.0
-        st.markdown(
-            f"""
-            <div class="mevit-verdict {css_cls}">
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
-                    <div>
-                        <div style="font-size:0.75rem;text-transform:uppercase;letter-spacing:0.06em;color:#64748b;font-weight:700;">Classification Verdict</div>
-                        <div style="font-size:2rem;font-weight:800;color:{color};line-height:1.1;">{v_label}</div>
-                    </div>
-                    <div>
-                        <div style="font-size:0.75rem;color:#64748b;font-weight:600;">Fake Probability</div>
-                        <div style="font-size:1.6rem;font-weight:700;color:#0f1f38;">{prob_pct:.2f}%</div>
-                    </div>
-                    <div>
-                        <div style="font-size:0.75rem;color:#64748b;font-weight:600;">Decision Threshold</div>
-                        <div style="font-size:1.3rem;font-weight:700;color:#0f1f38;">{scan['threshold_used']:.2f}</div>
-                    </div>
-                    <div>
-                        <div style="font-size:0.75rem;color:#64748b;font-weight:600;">Inference / Total Latency</div>
-                        <div style="font-size:1.05rem;font-weight:700;color:#0f1f38;">{scan['inference_latency_ms']:.1f} ms / {scan['total_latency_ms']:.1f} ms</div>
-                    </div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Scan ID", f"#{scan['row_id']}")
-        m2.metric("Flip-TTA", "Enabled" if scan["tta_enabled"] else "Disabled")
-        m3.metric("Frames Analyzed", f"{scan['frames_analyzed']} / {scan['frames_sampled']}")
-        m4.metric("Detector Backend", scan["detector_backend"])
-
-        if scan["detector_fallback_reason"]:
-            st.caption(f"Note: MediaPipe unavailable ({scan['detector_fallback_reason']}); initialized OpenCV Haar fallback.")
-
-        st.markdown("##### Visual Evidence Panels")
-        c1, c2, c3 = st.columns(3)
-        c1.image(scan["images"][0], caption="1.3x Expanded Face Crop", use_container_width=True)
-        c1.caption("Largest detected face expanded by 1.3x, clamped to image boundaries, resized to 224x224 RGB.")
-        c2.image(scan["images"][1], caption="Spatial Activation Heatmap", use_container_width=True)
-        c2.caption(
-            "Highlights regions with strong neural activations. This visualization is not class-specific Grad-CAM "
-            "and does not prove pixel-level manipulation."
-        )
-        c3.image(scan["images"][2], caption="OpenCV Error Level Analysis (Q90)", use_container_width=True)
-        ela_note = (
-            "Uses simulated JPEG Q90 recompression differences (cannot independently prove manipulation)."
-            if (scan["is_video"] or scan["media_type"].startswith(("PNG", "WEBP")))
-            else "Visualizes JPEG Q90 recompression differences (cannot independently prove manipulation)."
-        )
-        c3.caption(ela_note)
-
-        if scan["is_video"] and scan["frame_results"]:
-            st.markdown("##### Video Per-Frame Probabilities")
-            ev = scan["evidence_frame"]
-            ts_text = f"{ev['timestamp_sec']:.2f} s" if ev["timestamp_sec"] is not None else "unknown timestamp"
-            st.caption(
-                f"Aggregate video fake probability: **{scan['fake_probability'] * 100.0:.2f}%** "
-                f"(mean across {scan['frames_analyzed']} valid face frames; threshold **{scan['threshold_used']:.2f}**). "
-                f"Displayed visual evidence is the **highest-scoring frame** (#{ev['frame_index']}, {ts_text}, "
-                f"frame probability **{ev['fake_probability'] * 100.0:.2f}%**)."
-            )
-            chart_data = {
-                f"F{r['frame_index']}": r["fake_probability"] for r in scan["frame_results"]
-            }
-            st.bar_chart(chart_data)
-            table_rows = [
-                {
-                    "Frame Index": r["frame_index"],
-                    "Timestamp (s)": f"{r['timestamp_sec']:.2f}" if r["timestamp_sec"] is not None else "N/A",
-                    "Fake Prob (%)": f"{r['fake_probability'] * 100.0:.2f}%",
-                    "Evidence Panel": "Yes (highest)" if r["is_evidence_frame"] else "",
-                }
-                for r in scan["frame_results"]
-            ]
-            st.dataframe(table_rows, use_container_width=True, hide_index=True)
-
-    # Academic disclaimer
-    st.markdown(f'<div class="mevit-disclaimer"><strong>Academic Disclaimer:</strong> {DISCLAIMER}</div>', unsafe_allow_html=True)
-
-    # Two-step PDF export (generate in memory -> save to outputs/pdf -> update_pdf_path -> download)
+def _generate_pdf_for_scan(scan: dict[str, Any], bundle: dict[str, Any]) -> None:
+    """Explicitly generate & persist a single PDF for the active scan (never called on render)."""
     detail_text = (
         f"Frames analyzed: {scan['frames_analyzed']}/{scan['frames_sampled']} | "
         f"Detector: {scan['detector_backend']} | Model: {scan['model_version']}"
@@ -519,66 +691,277 @@ def _render_results(scan: dict[str, Any], bundle: dict[str, Any]) -> None:
     if scan["is_video"] and scan["evidence_frame"]:
         ev = scan["evidence_frame"]
         ts_lbl = f"{ev['timestamp_sec']:.2f}s" if ev["timestamp_sec"] is not None else "unknown"
-        detail_text += f" | Evidence frame #{ev['frame_index']} ({ts_lbl}, {ev['fake_probability'] * 100.0:.2f}%)"
+        detail_text += f" | Evidence frame #{ev['frame_index']} ({ts_lbl}, score {ev['manipulation_score'] * 100.0:.2f}%)"
 
-    if "pdf_bytes" not in scan:
-        scan["pdf_bytes"] = generate_forensic_pdf(
-            filename=scan["filename"],
-            sha256=scan["sha256"],
-            metadata=scan["metadata"],
-            verdict=scan["verdict"],
-            fake_probability=scan["fake_probability"],
-            threshold_used=scan["threshold_used"],
-            model_version=scan["model_version"],
-            record_id=scan["row_id"],
-            media_type=scan["media_type"],
-            tta_enabled=scan["tta_enabled"],
-            frames_analyzed=scan["frames_analyzed"],
-            frames_sampled=scan["frames_sampled"],
-            inference_latency_ms=scan["inference_latency_ms"],
-            total_latency_ms=scan["total_latency_ms"],
-            detector_backend=scan["detector_backend"],
-            images=scan["images"],
-            detail=detail_text,
-            academic_demo=bool(bundle.get("academic_demo_mode", True)),
+    pdf_name = f"MEViT_Report_Scan_{int(scan['row_id']):03d}.pdf"
+    t0 = time.perf_counter()
+    pdf_bytes = generate_forensic_pdf(
+        filename=scan["filename"],
+        sha256=scan["sha256"],
+        metadata=scan["metadata"],
+        verdict=scan["verdict"],
+        fake_probability=scan["fake_probability"],
+        threshold_used=scan["threshold_used"],
+        review_band=float(scan.get("review_band", DEFAULT_REVIEW_BAND)),
+        model_version=scan["model_version"],
+        record_id=scan["row_id"],
+        media_type=scan["media_type"],
+        tta_enabled=scan["tta_enabled"],
+        frames_analyzed=scan["frames_analyzed"],
+        frames_sampled=scan["frames_sampled"],
+        inference_latency_ms=scan["inference_latency_ms"],
+        total_latency_ms=scan["total_latency_ms"],
+        detector_backend=scan["detector_backend"],
+        images=scan["images"],
+        detail=detail_text,
+        academic_demo=bool(bundle.get("academic_demo_mode", True)),
+    )
+    saved_rel = save_pdf(scan["row_id"], pdf_bytes, root=ROOT, preferred_filename=pdf_name)
+    scan["pdf_bytes"] = pdf_bytes
+    scan["pdf_saved_path"] = str(saved_rel)
+    scan["pdf_filename"] = Path(saved_rel).name
+    scan["pdf_gen_ms"] = (time.perf_counter() - t0) * 1000.0
+
+
+def _reset_analysis_state() -> None:
+    for key in ("current_scan", "current_scan_key", "pdf_error"):
+        st.session_state.pop(key, None)
+
+
+def _render_results(scan: dict[str, Any], bundle: dict[str, Any]) -> None:
+    pres = evaluate_score_presentation(
+        scan["fake_probability"],
+        scan["threshold_used"],
+        verdict=scan["verdict"],
+        review_band=float(scan.get("review_band", DEFAULT_REVIEW_BAND)),
+    )
+    tone = pres["display_tone"]
+    tone_card_cls = f"fx-tone-{tone}"
+    tone_pill_cls = f"fx-pill-{tone}"
+    headline_color = "#b45309" if tone == "amber" else ("#b91c1c" if tone == "red" else "#15803d")
+
+    # Row 1 — Verdict / Review Status + Manipulation Score visualization
+    if pres["binary_verdict"] == "NO_FACE":
+        st.markdown(
+            f"""
+            <div class="fx-verdict-card {tone_card_cls}">
+                <span class="fx-status-pill {tone_pill_cls}">Workflow Status</span>
+                <div style="font-size:1.7rem;font-weight:800;color:{headline_color};margin-top:0.3rem;">NO FACE</div>
+                <div style="font-size:0.9rem;color:#334155;margin-top:0.2rem;">
+                    No human face detected. Analysis requires a visible human face.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    else:
+        gauge_html = _build_score_gauge_html(pres)
+        safe_status = html.escape(pres["display_status"])
+        safe_sub = html.escape(pres["display_subtitle"])
+        safe_margin = html.escape(pres["margin_text"])
+        safe_bin = html.escape(pres["binary_verdict"])
+        st.markdown(
+            f"""
+            <div class="fx-verdict-card {tone_card_cls}">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:1rem;">
+                    <div>
+                        <span class="fx-status-pill {tone_pill_cls}">{safe_status}</span>
+                        <div style="font-size:1.15rem;font-weight:700;color:{headline_color};margin-top:0.32rem;">{safe_sub}</div>
+                        <div style="font-size:0.84rem;color:#475569;margin-top:0.2rem;">
+                            Technical classification: <strong>{safe_bin}</strong> &nbsp;·&nbsp;
+                            Threshold margin: <strong>{safe_margin}</strong>
+                        </div>
+                    </div>
+                    <div style="text-align:right;">
+                        <div style="font-size:0.7rem;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#64748b;">Manipulation Score</div>
+                        <div style="font-size:2rem;font-weight:800;color:#0b192c;line-height:1.05;">{pres['score_pct']:.2f}%</div>
+                        <div style="font-size:0.72rem;color:#64748b;">Uncalibrated model score</div>
+                    </div>
+                </div>
+                {gauge_html}
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
 
-    safe_stem = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in Path(scan["filename"]).stem)[:40] or "scan"
-    dl_name = f"mevit_report_{scan['row_id']}_{safe_stem}.pdf"
+    # Row 2 — Compact 4-tile telemetry strip
+    k1, k2, k3, k4 = st.columns(4)
+    thr_display = f"{pres['threshold_pct']:.2f}%" if pres["threshold_pct"] is not None else "N/A"
+    mode_display = f"{'Flip-TTA' if scan['tta_enabled'] else 'Single-pass'} · {'Video' if scan['is_video'] else 'Image'}"
+    for col, lbl, val, sub in (
+        (k1, "Decision Threshold", thr_display, f"Review band: ±{scan.get('review_band', DEFAULT_REVIEW_BAND) * 100:.0f} pp"),
+        (k2, "Inference Time", f"{scan['inference_latency_ms']:.1f} ms" if scan["verdict"] != "NO_FACE" else "Skipped", f"Total: {scan['total_latency_ms']:.1f} ms"),
+        (k3, "Analyzed Frames", f"{scan['frames_analyzed']} / {scan['frames_sampled']}", f"Scan ID #{scan['row_id']}"),
+        (k4, "Active Detection Mode", mode_display, f"Detector: {scan['detector_backend']}"),
+    ):
+        col.markdown(
+            f"""
+            <div class="fx-kpi">
+                <div class="fx-kpi-label">{html.escape(lbl)}</div>
+                <div class="fx-kpi-val">{html.escape(val)}</div>
+                <div class="fx-kpi-sub">{html.escape(sub)}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    def _persist_pdf(row_id: int, pdf_bytes: bytes) -> None:
-        try:
-            saved_rel = save_pdf(row_id, pdf_bytes, root=ROOT)
-            st.session_state["last_pdf_saved"] = str(saved_rel)
-        except Exception as exc:
-            st.session_state["pdf_export_error"] = str(exc)
+    # Row 3 — Three aligned offline evidence panels
+    if scan["verdict"] != "NO_FACE" and scan["images"] is not None:
+        st.markdown("<div style='height:0.65rem'></div>", unsafe_allow_html=True)
+        e1, e2, e3 = st.columns(3)
+        ela_cap = (
+            "Simulated JPEG Q90 recompression differences; cannot independently prove manipulation."
+            if (scan["is_video"] or scan["media_type"].startswith(("PNG", "WEBP")))
+            else "JPEG Q90 recompression differences; cannot independently prove manipulation."
+        )
+        rid = int(scan["row_id"])
+        _render_evidence_panel(
+            e1,
+            scan["images"][0],
+            title="Expanded Face Crop",
+            caption="1.3× largest face crop clamped to image boundaries (224×224 RGB).",
+            download_filename=f"MEViT_Scan_{rid:03d}_crop.png",
+            key_prefix=f"ev_crop_{rid}",
+        )
+        _render_evidence_panel(
+            e2,
+            scan["images"][1],
+            title="Spatial Activation Heatmap",
+            caption="Strong neural activations (NOT class-specific Grad-CAM).",
+            download_filename=f"MEViT_Scan_{rid:03d}_activation.png",
+            key_prefix=f"ev_act_{rid}",
+        )
+        _render_evidence_panel(
+            e3,
+            scan["images"][2],
+            title="Error Level Analysis (JPEG Q90)",
+            caption=ela_cap,
+            download_filename=f"MEViT_Scan_{rid:03d}_ela.png",
+            key_prefix=f"ev_ela_{rid}",
+        )
 
-    st.download_button(
-        label="Generate & Download Forensic PDF Report",
-        data=scan["pdf_bytes"],
-        file_name=dl_name,
-        mime="application/pdf",
-        on_click=_persist_pdf,
-        args=(scan["row_id"], scan["pdf_bytes"]),
-        key=f"pdf_dl_{scan['row_id']}",
+    # Row 4 — Explicit PDF workflow & Analyze Another File
+    st.markdown("<div style='height:0.5rem'></div>", unsafe_allow_html=True)
+    a1, a2, a3 = st.columns([1.2, 1.2, 1.2])
+    pdf_ready = scan.get("pdf_bytes") is not None
+    if not pdf_ready:
+        if a1.button("Generate Report", type="primary", key=f"gen_pdf_{scan['row_id']}", width="stretch"):
+            try:
+                _generate_pdf_for_scan(scan, bundle)
+                st.session_state.pop("pdf_error", None)
+                st.rerun()
+            except Exception as exc:
+                st.session_state["pdf_error"] = str(exc)
+    else:
+        a1.download_button(
+            label="Download PDF",
+            data=scan["pdf_bytes"],
+            file_name=scan["pdf_filename"],
+            mime="application/pdf",
+            type="primary",
+            key=f"dl_pdf_{scan['row_id']}",
+            width="stretch",
+        )
+    if a2.button("Analyze Another File", type="secondary", key=f"another_{scan['row_id']}", width="stretch"):
+        _reset_analysis_state()
+        st.session_state["uploader_nonce"] = st.session_state.get("uploader_nonce", 0) + 1
+        st.rerun()
+    if pdf_ready:
+        a3.success(f"Saved: `{scan['pdf_filename']}`")
+    if st.session_state.get("pdf_error"):
+        st.error(f"PDF report generation failed: {st.session_state.pop('pdf_error')}")
+
+    # Video per-frame breakdown
+    if scan["is_video"] and scan["frame_results"]:
+        st.markdown("##### Video Per-Frame Manipulation Scores")
+        ev = scan["evidence_frame"]
+        ts_text = f"{ev['timestamp_sec']:.2f} s" if ev["timestamp_sec"] is not None else "unknown timestamp"
+        st.caption(
+            f"Aggregate video Manipulation Score: **{scan['fake_probability'] * 100.0:.2f}%** "
+            f"(mean across {scan['frames_analyzed']} valid face frames; threshold **{scan['threshold_used'] * 100.0:.2f}%**). "
+            f"Visual evidence shows the **highest-scoring frame** (#{ev['frame_index']}, {ts_text}, "
+            f"score **{ev['manipulation_score'] * 100.0:.2f}%**)."
+        )
+        st.bar_chart({f"F{r['frame_index']}": r["manipulation_score"] for r in scan["frame_results"]})
+        st.dataframe(
+            [
+                {
+                    "Frame Index": r["frame_index"],
+                    "Timestamp (s)": f"{r['timestamp_sec']:.2f}" if r["timestamp_sec"] is not None else "N/A",
+                    "Manipulation Score": f"{r['manipulation_score'] * 100.0:.2f}%",
+                    "Evidence Panel": "Yes (highest)" if r["is_evidence_frame"] else "",
+                }
+                for r in scan["frame_results"]
+            ],
+            width="stretch",
+            hide_index=True,
+        )
+
+    # Expandable technical details (keeps main view clean & immediately actionable)
+    with st.expander("Technical Details — Integrity, Metadata, Model & Timings", expanded=False):
+        meta = scan.get("metadata") or {}
+        exif = meta.get("exif") or {}
+        keywords = meta.get("xmp_hits") or meta.get("keywords") or []
+        st.markdown("**SHA-256 Fingerprint (untouched uploaded bytes)**")
+        st.markdown(f'<div class="fx-sha-box">{html.escape(scan["sha256"])}</div>', unsafe_allow_html=True)
+        tc1, tc2 = st.columns(2)
+        with tc1:
+            st.markdown(f"- **EXIF Status:** `{meta.get('status', 'metadata_unavailable')}`")
+            st.markdown(f"- **Description:** {metadata_description(meta)}")
+            st.markdown(f"- **Camera:** {exif.get('Make', 'N/A')} {exif.get('Model', '')}".strip())
+            st.markdown(f"- **Software:** {exif.get('Software', 'N/A')}")
+            st.markdown(f"- **Original Timestamp:** {exif.get('DateTimeOriginal', 'N/A')}")
+            st.markdown(f"- **XMP / Keyword Hits:** {', '.join(keywords) if keywords else 'None'}")
+            st.markdown(
+                f"- **C2PA Marker:** {'Present (unverified)' if meta.get('c2pa_marker_present') else 'Not found'}"
+            )
+        with tc2:
+            st.markdown(f"- **Model Version:** `{scan['model_version']}`")
+            st.markdown(f"- **Detector Backend:** `{scan['detector_backend']}`")
+            if scan.get("detector_fallback_reason"):
+                st.markdown(f"- **Detector Fallback Reason:** `{scan['detector_fallback_reason']}`")
+            st.markdown(f"- **Flip-TTA:** `{'Enabled' if scan['tta_enabled'] else 'Disabled'}`")
+            st.markdown(f"- **Threshold Margin:** `{pres['margin_text']}`")
+            if scan.get("timings"):
+                st.json({k: round(v, 2) for k, v in scan["timings"].items()})
+        if scan.get("pdf_saved_path"):
+            st.caption(f"Archived PDF path: `{scan['pdf_saved_path']}`")
+
+    st.markdown(
+        f'<div class="fx-disclaimer"><strong>Privacy &amp; Academic Notice:</strong> '
+        f'100% offline local processing — files never leave this computer. '
+        f'{html.escape(SCORE_DISCLOSURE)} {html.escape(REVIEW_BAND_DISCLOSURE)}</div>',
+        unsafe_allow_html=True,
     )
-    if st.session_state.get("last_pdf_saved"):
-        st.caption(f"PDF archived locally at `{st.session_state['last_pdf_saved']}`.")
-    if st.session_state.get("pdf_export_error"):
-        st.error(f"Local PDF storage failed: {st.session_state.pop('pdf_export_error')}")
 
 
-def _render_analyze_page(bundle: dict[str, Any], use_tta: bool, detector_backend: str) -> None:
+def _render_analyze_page(
+    bundle: dict[str, Any],
+    use_tta: bool,
+    detector_backend: str,
+    review_band: float,
+) -> None:
     _render_bundle_notice(bundle)
 
-    st.markdown("##### Stage 1 — Input Media")
+    current = st.session_state.get("current_scan")
+    if current is not None:
+        _render_results(current, bundle)
+        return
+
+    nonce = st.session_state.get("uploader_nonce", 0)
     uploaded = st.file_uploader(
-        "Upload a face image or short MP4 video (max 25 MiB)",
+        "Upload face image or short MP4 video (JPG, JPEG, PNG, WEBP, MP4 — max 25 MiB)",
         type=list(ALLOWED_EXTENSIONS),
-        help="Supported formats: JPG, JPEG, PNG, WEBP, MP4 (up to 25 MiB). All processing runs locally offline.",
+        key=f"uploader_{nonce}",
     )
     if uploaded is None:
-        st.info("Upload an image or short MP4 video to begin local offline forensic inspection.")
+        st.markdown(
+            '<div class="fx-card" style="text-align:center;color:#475569;padding:1.1rem;">'
+            'Drop a face image or short MP4 clip above to inspect offline on CPU. '
+            'No files are uploaded externally or analyzed automatically.'
+            '</div>',
+            unsafe_allow_html=True,
+        )
         return
 
     raw_bytes = uploaded.getvalue()
@@ -589,54 +972,64 @@ def _render_analyze_page(bundle: dict[str, Any], use_tta: bool, detector_backend
     ext = ext_or_err
     is_video = ext == "mp4"
 
-    # Compute SHA-256 and metadata on untouched bytes BEFORE decoding.
-    sha256_hex = compute_sha256_bytes(raw_bytes)
-    metadata = inspect_metadata(raw_bytes, filename=uploaded.name)
-    prior_scans = find_by_sha256(sha256_hex, db_path=ROOT / "data/local_outputs.db")
-
-    p_col, i_col = st.columns([1.2, 1.8])
+    p_col, i_col = st.columns([1.15, 1.85])
     with p_col:
         if is_video:
             st.video(raw_bytes)
         else:
             try:
                 preview_rgb = _decode_image_bytes(raw_bytes)
-                st.image(preview_rgb, caption=uploaded.name, use_container_width=True)
+                preview_uri = _array_to_preview_data_uri(preview_rgb)
+                safe_name = html.escape(uploaded.name)
+                st.markdown(
+                    f'<div class="fx-preview-wrap"><img src="{preview_uri}" alt="{safe_name}"/></div>',
+                    unsafe_allow_html=True,
+                )
             except Exception as exc:
                 st.error(f"Could not decode image: {exc}")
                 return
+
+    sha256_hex = compute_sha256_bytes(raw_bytes)
+    prior_scans = find_by_sha256(sha256_hex, db_path=ROOT / "data/local_outputs.db")
+
     with i_col:
+        safe_fn = html.escape(uploaded.name)
+        prior_note = (
+            f"<div style='color:#92400e;margin-top:0.35rem;font-size:0.8rem;'>"
+            f"Previously scanned (Scan #{prior_scans[0]['id']}, {html.escape(str(prior_scans[0]['verdict']))}).</div>"
+            if prior_scans
+            else ""
+        )
         st.markdown(
             f"""
-            <div class="mevit-card">
-                <div><strong>Filename:</strong> {uploaded.name}</div>
-                <div><strong>Media Type:</strong> {'MP4 Video' if is_video else f'{ext.upper()} Image'}</div>
-                <div><strong>File Size:</strong> {_format_bytes(len(raw_bytes))}</div>
-                <div><strong>Detector Setting:</strong> {detector_backend}</div>
-                <div><strong>Flip-TTA:</strong> {'Enabled' if use_tta else 'Disabled'}</div>
+            <div class="fx-card">
+                <div style="font-size:0.92rem;"><strong>File:</strong> {safe_fn}</div>
+                <div style="font-size:0.84rem;color:#475569;margin-top:0.2rem;">
+                    {'MP4 Video' if is_video else f'{ext.upper()} Image'} &nbsp;·&nbsp; {_format_bytes(len(raw_bytes))}
+                    &nbsp;·&nbsp; Flip-TTA: {'On' if use_tta else 'Off'}
+                </div>
+                {prior_note}
             </div>
             """,
             unsafe_allow_html=True,
         )
-        analyze_disabled = not bundle["ready"]
-        clicked = st.button(
+        b1, b2 = st.columns([1.4, 1.0])
+        analyze_clicked = b1.button(
             "Analyze Media",
             type="primary",
-            disabled=analyze_disabled,
-            help="Runs offline face detection, CPU ONNX inference, activation heatmap, ELA, and logs to SQLite.",
+            disabled=not bundle["ready"],
+            width="stretch",
         )
-        if analyze_disabled:
-            st.caption("Place a verified deployment bundle in `checkpoints/onnx/` to enable inference.")
+        if b2.button("Clear Selection", type="secondary", width="stretch"):
+            _reset_analysis_state()
+            st.session_state["uploader_nonce"] = nonce + 1
+            st.rerun()
 
-    _render_metadata_panel(sha256_hex, metadata, prior_scans)
-
-    # Trigger inference ONLY when the user explicitly clicks Analyze Media.
-    if clicked:
+    if analyze_clicked:
+        metadata = inspect_metadata(raw_bytes, filename=uploaded.name)
         progress = st.progress(10)
         status = st.empty()
-        status.info("Stage 1–2 / 5 — Input validated and SHA-256 / metadata captured...")
         try:
-            st.session_state.pop("last_pdf_saved", None)
             scan = _run_analysis(
                 raw_bytes=raw_bytes,
                 filename=uploaded.name,
@@ -646,77 +1039,80 @@ def _render_analyze_page(bundle: dict[str, Any], use_tta: bool, detector_backend
                 bundle=bundle,
                 use_tta=use_tta,
                 detector_backend=detector_backend,
+                review_band=review_band,
                 progress_bar=progress,
                 status_box=status,
             )
             st.session_state["current_scan"] = scan
-            st.session_state["current_scan_key"] = (
-                uploaded.name,
-                sha256_hex,
-                use_tta,
-                detector_backend,
-                bundle["hashes"].get("int8_onnx_sha256"),
-                scan["row_id"],
-            )
+            st.rerun()
         except Exception as exc:
             progress.empty()
             status.empty()
             st.error(f"Analysis failed — no verdict issued: {exc}")
-            return
-
-    current = st.session_state.get("current_scan")
-    if current and current.get("sha256") == sha256_hex:
-        st.divider()
-        st.markdown("##### Stage 5 — Results & Reporting")
-        _render_results(current, bundle)
 
 
 def _render_history_page() -> None:
-    st.subheader("Scan History (Local SQLite)")
+    st.markdown("#### Scan History (Local SQLite)")
     st.caption(
         "Stored strictly in single table `saved_outputs` inside `data/local_outputs.db`. "
-        "No raw media BLOBs are stored. Note: the legacy `gradcam_path` column stores the Torch-free "
-        "Spatial Activation Heatmap (`*_activation.png`) in this build."
+        "Historical rows do not store the active decision threshold, so thresholds are never inferred retroactively."
     )
     rows = list_recent_outputs(limit=50, db_path=ROOT / "data/local_outputs.db")
     if not rows:
-        st.info("No scans recorded yet. Analyze an image or video in the Analyze Media section.")
+        st.info("No scans recorded yet.")
         return
 
-    display = [
-        {
-            "ID": r["id"],
-            "Timestamp": r["created_at"],
-            "Filename": r["filename"],
-            "Verdict": r["verdict"],
-            "Fake Prob": f"{r['fake_probability'] * 100.0:.2f}%" if r["fake_probability"] is not None else "NULL",
-            "SHA-256 (prefix)": r["sha256"][:16] + "...",
-            "PDF Saved": "Yes" if r["pdf_path"] else "No",
-        }
-        for r in rows
-    ]
-    st.dataframe(display, use_container_width=True, hide_index=True)
+    st.dataframe(
+        [
+            {
+                "ID": r["id"],
+                "Timestamp": r["created_at"],
+                "Filename": r["filename"],
+                "Technical Verdict": r["verdict"],
+                "Manipulation Score": f"{r['fake_probability'] * 100.0:.2f}%" if r["fake_probability"] is not None else "NULL",
+                "Threshold": "Not recorded",
+                "PDF": "Saved" if r["pdf_path"] else "—",
+            }
+            for r in rows
+        ],
+        width="stretch",
+        hide_index=True,
+    )
 
     selected_id = st.selectbox("Inspect saved scan record", options=[r["id"] for r in rows])
     selected = next((r for r in rows if r["id"] == selected_id), None)
     if selected:
-        st.code(selected["sha256"], language=None)
+        st.markdown(f'<div class="fx-sha-box">{html.escape(selected["sha256"])}</div>', unsafe_allow_html=True)
         c1, c2 = st.columns(2)
         g_path = (ROOT / selected["gradcam_path"]) if selected["gradcam_path"] else None
         e_path = (ROOT / selected["ela_path"]) if selected["ela_path"] else None
         if g_path and g_path.is_file():
-            c1.image(str(g_path), caption="Spatial Activation Heatmap (stored in gradcam_path)", use_container_width=True)
+            _render_evidence_panel(
+                c1,
+                g_path.read_bytes(),
+                title="Spatial Activation Heatmap",
+                caption="Stored in gradcam_path (NOT class-specific Grad-CAM).",
+                download_filename=g_path.name,
+                key_prefix=f"hist_act_{selected['id']}",
+            )
         else:
             c1.caption("No activation map stored for this record.")
         if e_path and e_path.is_file():
-            c2.image(str(e_path), caption="OpenCV Error Level Analysis (Q90)", use_container_width=True)
+            _render_evidence_panel(
+                c2,
+                e_path.read_bytes(),
+                title="Error Level Analysis (JPEG Q90)",
+                caption="Stored JPEG Q90 recompression diff visualization.",
+                download_filename=e_path.name,
+                key_prefix=f"hist_ela_{selected['id']}",
+            )
         else:
             c2.caption("No ELA map stored for this record.")
         if selected["pdf_path"]:
             p_path = ROOT / selected["pdf_path"]
             if p_path.is_file():
                 st.download_button(
-                    f"Download Existing PDF (Scan #{selected['id']})",
+                    f"Download PDF ({p_path.name})",
                     data=p_path.read_bytes(),
                     file_name=p_path.name,
                     mime="application/pdf",
@@ -725,7 +1121,7 @@ def _render_history_page() -> None:
 
 
 def _render_model_info_page(bundle: dict[str, Any]) -> None:
-    st.subheader("Model Information & Validation Receipts")
+    st.markdown("#### Model Information & Validation Receipts")
     if not bundle["ready"]:
         _render_bundle_notice(bundle)
         return
@@ -737,89 +1133,77 @@ def _render_model_info_page(bundle: dict[str, Any]) -> None:
     thrs = bundle["calibrated_thresholds"] or {}
     status = meta.get("status") or {}
 
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Backbone", arch.get("backbone", "efficientnet_b4"))
-    c2.metric("Parameters", f"{arch.get('total_parameters', 'N/A'):,}" if isinstance(arch.get("total_parameters"), int) else "N/A")
-    c3.metric("Quantization", quant.get("mode", "dynamic_linear"))
+    c1, c2, c3, c4 = st.columns(4)
+    for col, lbl, val, sub in (
+        (c1, "Backbone", str(arch.get("backbone", "efficientnet_b4")), "3 frozen SRM + 6-layer ViT"),
+        (c2, "Parameters", f"{arch.get('total_parameters', 0):,}", "224×224 RGB input"),
+        (c3, "Quantization", str(quant.get("mode", "dynamic_linear")), f"{float(quant.get('int8_mib', 0.0)):.2f} MiB"),
+        (c4, "Active Policy", str(receipt.get("fp32_parity_policy_version", "N/A")), "Full FP32 fidelity passed"),
+    ):
+        col.markdown(
+            f'<div class="fx-kpi"><div class="fx-kpi-label">{html.escape(lbl)}</div>'
+            f'<div class="fx-kpi-val">{html.escape(val)}</div>'
+            f'<div class="fx-kpi-sub">{html.escape(sub)}</div></div>',
+            unsafe_allow_html=True,
+        )
 
-    st.markdown("##### Architecture & Runtime Contract")
-    st.json(
-        {
-            "architecture": arch,
-            "io_contract": meta.get("io_contract"),
-            "execution_provider": (bundle.get("io_info") or {}).get("providers", ["CPUExecutionProvider"]),
-            "intra_op_num_threads": 4,
-            "inter_op_num_threads": 1,
-            "quantization_method": quant.get("method"),
-            "int8_size_mib": round(float(quant.get("int8_mib", 0.0)), 2) if quant.get("int8_mib") is not None else None,
-        }
-    )
-
-    st.markdown("##### Active Calibrated Thresholds (Phase 7)")
-    st.json(thrs)
-
-    st.markdown("##### Validation Metrics (Historical Bundle Receipt — Distinct from Live Runtime & Held-Out Test)")
-    st.json(
-        {
-            "validation_sample_count": receipt.get("n"),
-            "fp32_parity_policy_version": receipt.get("fp32_parity_policy_version"),
-            "fp32_phase8b_parity_passed": receipt.get("fp32_phase8b_parity_passed"),
-            "fp32_full_fidelity_completed": receipt.get("fp32_full_fidelity_completed"),
-            "fp32_full_fidelity_passed": receipt.get("fp32_full_fidelity_passed"),
-            "single_pass_fp32_auc": receipt.get("fp32_auc"),
-            "single_pass_int8_auc": receipt.get("int8_auc"),
-            "single_pass_auc_delta_pct": receipt.get("auc_delta_pct"),
-            "flip_tta_fp32_auc": receipt.get("flip_fp32_auc"),
-            "flip_tta_int8_auc": receipt.get("flip_int8_auc"),
-            "flip_tta_auc_delta_pct": receipt.get("flip_auc_delta_pct"),
-            "numerical_validation_approved": receipt.get("numerical_validation_approved"),
-            "target_laptop_latency_approved": receipt.get("target_laptop_latency_approved"),
-            "production_approved": status.get("production_approved", False),
-            "hardware_benchmark_status": status.get("hardware_benchmark_status"),
-        }
-    )
-
-    st.markdown("##### Artifact SHA-256 Fingerprints")
-    st.json(bundle.get("hashes"))
+    st.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
+    with st.expander("Calibrated Thresholds & Runtime Contract", expanded=True):
+        st.json({"thresholds": thrs, "io_contract": meta.get("io_contract"), "runtime": bundle.get("io_info")})
+    with st.expander("Historical Validation Receipt (Separate from Live Runtime & Held-Out Test)", expanded=False):
+        st.json(
+            {
+                "validation_frames": receipt.get("n"),
+                "single_pass_fp32_auc": receipt.get("fp32_auc"),
+                "single_pass_int8_auc": receipt.get("int8_auc"),
+                "flip_tta_fp32_auc": receipt.get("flip_fp32_auc"),
+                "flip_tta_int8_auc": receipt.get("flip_int8_auc"),
+                "numerical_validation_approved": receipt.get("numerical_validation_approved"),
+                "target_laptop_latency_approved": receipt.get("target_laptop_latency_approved"),
+                "production_approved": status.get("production_approved", False),
+            }
+        )
+    with st.expander("Artifact SHA-256 Fingerprints", expanded=False):
+        st.json(bundle.get("hashes"))
 
 
 def _render_about_page() -> None:
-    st.subheader("About & Academic Limitations")
+    st.markdown("#### About & Limitations")
     st.markdown(
         """
-        **MEViT Lite Forensics** is an offline academic deepfake and AI-generated face detection aid
-        running on CPU-only ONNX Runtime without PyTorch, CUDA, or external cloud APIs.
+        **MEViT AI Face Forensics** is a fully offline academic deepfake and AI-generated face
+        analysis aid running on CPU-only ONNX Runtime without PyTorch, CUDA, or cloud APIs.
 
-        #### Explainability Disclosure (Important)
-        - The default offline Torch-free build generates a **Spatial Activation Heatmap** (ReLU-mean
+        ##### Explainability Honesty
+        - The default offline Torch-free build shows a **Spatial Activation Heatmap** (ReLU-mean
           feature activations at `model.rgb.blocks[-1]`, with Flip-TTA unflipping before averaging).
-        - **This visualization is NOT class-specific gradient-based Grad-CAM.**
-        - The bundled `gradcam_tail.pt.gz` is a TorchScript artifact preserved for research/export
-          environments where PyTorch is installed. Genuine Grad-CAM cannot run inside the default
-          Torch-free runtime without a separately exported gradient-capable ONNX graph (an open
-          future deployment enhancement).
-        - **OpenCV Error Level Analysis (ELA Q90)** visualizes JPEG recompression differences.
-          For PNG, WEBP, and video frames it uses simulated JPEG recompression. ELA cannot
-          independently prove manipulation.
+        - **It is NOT class-specific gradient-based Grad-CAM.** Genuine Grad-CAM remains preserved
+          in a separate research-only PyTorch module (`src/explain/gradcam_research.py`).
+        - **Error Level Analysis (JPEG Q90)** visualizes recompression differences (simulated for
+          PNG, WEBP, and video frames) and cannot independently prove manipulation.
 
-        #### Known Limitations
-        - The classifier **requires a visible human face** (largest detected face expanded 1.3x).
-        - Heavy JPEG or video compression reduces detection reliability (e.g., FF++ c40 vs c23).
-        - Automated scores are probabilistic and can produce **false positives** on genuine faces
-          and **false negatives** on sophisticated manipulations.
-        - Missing EXIF metadata is **inconclusive** and does not indicate manipulation.
-        - Keyword and C2PA marker detection are **unverified byte-level indicators** only (no
-          cryptographic provenance validation is performed offline).
-        - The system does **not** analyze audio tracks, lip synchronization, or cross-frame identity tracking.
-        - Target laptop latency (`< 1000 ms` on Intel Core i5-1135G7) remains pending hardware certification.
+        ##### Score & Review-Band Disclosure
+        - **Manipulation Score** is an uncalibrated sigmoid model output — not a calibrated
+          probability of forgery, and `1 − score` is not verified authenticity.
+        - The **±5 percentage point near-threshold review band** is a presentation-only UX heuristic
+          to surface borderline results clearly in amber; it has not been independently validated.
+        - Binary classification (`FAKE` if `score >= threshold`, else `REAL`) is unchanged.
+
+        ##### Known Limitations
+        - Requires a visible human face (largest detected face expanded 1.3×).
+        - Heavy JPEG/video compression reduces reliability.
+        - False positives and false negatives are possible.
+        - Missing EXIF metadata is inconclusive; C2PA/keyword hits are unverified byte-level indicators.
+        - Does not analyze audio or lip synchronization.
+        - Target laptop latency certification remains pending (`production_approved=False`).
         """
     )
-    st.markdown(f'<div class="mevit-disclaimer"><strong>Disclaimer:</strong> {DISCLAIMER}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="fx-disclaimer"><strong>Disclaimer:</strong> {html.escape(DISCLAIMER)}</div>', unsafe_allow_html=True)
 
 
 def main() -> None:
     st.set_page_config(
-        page_title="MEViT Lite Forensics",
+        page_title="MEViT AI Face Forensics",
         layout="wide",
         initial_sidebar_state="expanded",
     )
@@ -827,65 +1211,84 @@ def main() -> None:
     init_local_storage(ROOT)
 
     bundle = _load_bundle_status()
-    _render_header(bundle)
 
-    # Sidebar controls and live model summary
     with st.sidebar:
-        st.markdown("### Navigation")
+        if bundle["ready"]:
+            m_pill = '<span class="sb-pill sb-pill-green">Model Ready</span>'
+            demo_pill = (
+                '<span class="sb-pill sb-pill-amber">Academic Demonstration Mode</span>'
+                if bundle["academic_demo_mode"]
+                else '<span class="sb-pill sb-pill-green">Production Approved</span>'
+            )
+        elif bundle["status"] == "missing":
+            m_pill = '<span class="sb-pill sb-pill-amber">Bundle Missing</span>'
+            demo_pill = ""
+        else:
+            m_pill = '<span class="sb-pill sb-pill-red">Integrity Failed</span>'
+            demo_pill = ""
+
+        st.markdown(
+            f"""
+            <div class="sb-brand">
+                <div class="sb-brand-title">{SHIELD_SVG}MEViT</div>
+                <div class="sb-brand-sub">AI Face Forensics</div>
+                <div class="sb-pills">
+                    {m_pill}
+                    <span class="sb-pill sb-pill-teal">Offline CPU</span>
+                    <span class="sb-pill">INT8</span>
+                    {demo_pill}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
         section = st.radio(
-            "Section",
-            options=["Analyze Media", "Scan History", "Model Information", "About & Limitations"],
+            "Navigation",
+            options=["Analyze Media", "Scan History", "Model Information", "About"],
             label_visibility="collapsed",
         )
-        st.divider()
-        st.markdown("### Inference Controls")
+
         default_tta = bool((bundle.get("calibrated_thresholds") or {}).get("tta_enabled", True))
-        use_tta = st.toggle(
-            "Horizontal-Flip TTA",
-            value=default_tta,
-            help="Averages sigmoid probabilities across original and horizontally flipped face crops.",
-        )
-        detector_backend = st.selectbox(
-            "Face Detector Backend",
-            options=["auto", "haar", "mediapipe"],
-            index=0,
-            help="Kaggle feature extraction used OpenCV Haar. Select 'haar' for reproducible comparisons.",
-        )
+        with st.expander("Advanced Settings", expanded=False):
+            use_tta = st.toggle(
+                "Horizontal-Flip TTA",
+                value=default_tta,
+                help="Averages sigmoid scores across original and horizontally flipped face crops.",
+            )
+            detector_backend = st.selectbox(
+                "Face Detector Backend",
+                options=["auto", "haar", "mediapipe"],
+                index=0,
+                help="Kaggle extraction used OpenCV Haar; select 'haar' for reproducible comparisons.",
+            )
+            review_band = st.slider(
+                "Review Band (± pp, UX heuristic)",
+                min_value=0.0,
+                max_value=0.15,
+                value=DEFAULT_REVIEW_BAND,
+                step=0.01,
+                format="%.2f",
+                help="Presentation-only near-threshold amber band. Does not alter binary verdicts.",
+            )
 
         img_thr, vid_thr = _active_thresholds_from_bundle(bundle, use_tta)
-        st.divider()
-        st.markdown("### Active Model")
         if bundle["ready"]:
-            meta = bundle["metadata"] or {}
-            arch = meta.get("architecture") or {}
-            quant = meta.get("quantization") or {}
-            st.caption(f"**Version:** `{meta.get('model_version', 'unknown')}`")
-            st.caption(f"**Architecture:** `{arch.get('backbone', 'efficientnet_b4')}` + SRM + ViT")
-            st.caption(f"**Quantization:** `{quant.get('mode', 'dynamic_linear')}`")
-            st.caption(f"**Image Threshold:** `{f'{img_thr:.2f}' if img_thr is not None else 'N/A'}`")
-            st.caption(f"**Video Threshold:** `{f'{vid_thr:.2f}' if vid_thr is not None else 'N/A'}`")
-        else:
-            st.caption("No verified bundle loaded.")
-            st.caption(f"Expected path: `checkpoints/onnx/`")
+            st.caption(
+                f"Active thresholds — Image: **{img_thr * 100.0:.2f}%** · Video: **{vid_thr * 100.0:.2f}%**"
+                if (img_thr is not None and vid_thr is not None)
+                else "Thresholds unavailable."
+            )
 
-        if st.button("Clear Current Analysis", use_container_width=True):
-            st.session_state.pop("current_scan", None)
-            st.session_state.pop("current_scan_key", None)
-            st.session_state.pop("last_pdf_saved", None)
+        st.divider()
+        if st.button("Clear Current Analysis", width="stretch"):
+            _reset_analysis_state()
             st.rerun()
 
-        st.divider()
-        st.markdown("### Recent Scans")
-        recent = list_recent_outputs(limit=5, db_path=ROOT / "data/local_outputs.db")
-        if recent:
-            for r in recent:
-                p_txt = f"{r['fake_probability'] * 100.0:.1f}%" if r["fake_probability"] is not None else "NULL"
-                st.caption(f"#{r['id']} **{r['verdict']}** ({p_txt}) — {r['filename'][:22]}")
-        else:
-            st.caption("No scans yet.")
+    _render_topbar(bundle)
 
     if section == "Analyze Media":
-        _render_analyze_page(bundle, use_tta=use_tta, detector_backend=detector_backend)
+        _render_analyze_page(bundle, use_tta=use_tta, detector_backend=detector_backend, review_band=review_band)
     elif section == "Scan History":
         _render_history_page()
     elif section == "Model Information":

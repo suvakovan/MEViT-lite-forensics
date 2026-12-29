@@ -152,7 +152,7 @@ def save_maps(name, digest, verdict, probability, gradcam, ela, root=ROOT, *, fi
         raise
 
 
-def save_pdf(row_id, pdf, root=ROOT):
+def save_pdf(row_id, pdf, root=ROOT, *, preferred_filename=None):
     """Serialize repeated clicks and preserve the first successful export."""
     from uuid import uuid4
 
@@ -168,14 +168,21 @@ def save_pdf(row_id, pdf, root=ROOT):
             ).fetchone()
             if not row:
                 raise LookupError("Missing inference record")
-            stem = Path(row[0]).stem if row[0] else uuid4().hex
-            relative = Path("outputs", "pdf", stem + ".pdf")
             if row[1]:
                 previous = (root / row[1]).resolve()
                 if previous.is_relative_to((root / "outputs/pdf").resolve()) and previous.is_file():
                     return previous.relative_to(root)
+            if preferred_filename:
+                safe_name = Path(str(preferred_filename)).name
+                if not safe_name.lower().endswith(".pdf"):
+                    safe_name += ".pdf"
+                safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", safe_name)
+                relative = Path("outputs", "pdf", safe_name)
+            else:
+                stem = Path(row[0]).stem if row[0] else uuid4().hex
+                relative = Path("outputs", "pdf", stem + ".pdf")
             if (root / relative).exists():
-                relative = Path("outputs", "pdf", uuid4().hex + ".pdf")
+                relative = Path("outputs", "pdf", f"{Path(relative).stem}_{uuid4().hex[:8]}.pdf")
             candidate = root / relative
             with candidate.open("xb") as output:
                 path = candidate

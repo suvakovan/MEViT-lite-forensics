@@ -50,10 +50,31 @@ def resolve_bundle_dir(project_root: Path | None = None) -> Path:
     return (root / DEFAULT_BUNDLE_REL_DIR).resolve()
 
 
+def bundle_artifact_fingerprint(
+    bundle_dir: str | Path | None = None,
+    *,
+    project_root: Path | None = None,
+) -> tuple[tuple[str, int, int], ...]:
+    """Return a cheap ``(filename, size, mtime_ns)`` fingerprint for cache invalidation."""
+    target_dir = Path(bundle_dir).resolve() if bundle_dir is not None else resolve_bundle_dir(project_root)
+    if not target_dir.is_dir():
+        return (("MISSING_DIR", -1, -1),)
+    items: list[tuple[str, int, int]] = []
+    for name in BUNDLE_REQUIRED_FILES:
+        fpath = target_dir / name
+        if fpath.is_file():
+            st_info = fpath.stat()
+            items.append((name, int(st_info.st_size), int(st_info.st_mtime_ns)))
+        else:
+            items.append((name, -1, -1))
+    return tuple(items)
+
+
 def load_and_verify_deployment_bundle(
     bundle_dir: str | Path | None = None,
     *,
     project_root: Path | None = None,
+    verify_session: bool = True,
 ) -> dict[str, Any]:
     """Verify deployment bundle presence, SHA-256 integrity, policy receipts, and ONNX schema.
 
@@ -186,20 +207,25 @@ def load_and_verify_deployment_bundle(
     except ValueError as exc:
         errors.append(f"Invalid calibration thresholds: {exc}")
 
-    # 3. Policy & Full FP32 fidelity checks
+    # 3. Strict mandatory policy & full FP32 fidelity checks (missing fields MUST fail)
     policy_ver = receipt.get("fp32_parity_policy_version")
-    if policy_ver is not None and policy_ver != ACTIVE_VALIDATION_POLICY:
+    if policy_ver != ACTIVE_VALIDATION_POLICY:
         errors.append(
-            f"Unexpected FP32 parity policy version in validated.json: {policy_ver!r} (expected {ACTIVE_VALIDATION_POLICY!r})"
+            f"Missing or unexpected FP32 parity policy version in validated.json: "
+            f"{policy_ver!r} (required {ACTIVE_VALIDATION_POLICY!r})"
         )
-    if receipt.get("fp32_phase8b_parity_passed") is False or receipt.get("fp32_active_policy_passed") is False:
-        errors.append("validated.json reports failed Phase 8B FP32 parity")
-    if receipt.get("fp32_full_fidelity_completed") is False or receipt.get("fp32_full_fidelity_passed") is False:
-        errors.append("validated.json reports incomplete or failed full FP32 validation fidelity")
-    if receipt.get("diagnostic") is True:
-        errors.append("Diagnostic validation receipt cannot authorize local deployment")
-    if receipt.get("numerical_validation_approved") is False:
-        errors.append("validated.json marks numerical_validation_approved=False")
+    if receipt.get("fp32_phase8b_parity_passed") is not True:
+        errors.append("validated.json missing or failed fp32_phase8b_parity_passed=True")
+    if receipt.get("fp32_active_policy_passed") is not True:
+        errors.append("validated.json missing or failed fp32_active_policy_passed=True")
+    if receipt.get("fp32_full_fidelity_completed") is not True:
+        errors.append("validated.json missing or incomplete fp32_full_fidelity_completed=True")
+    if receipt.get("fp32_full_fidelity_passed") is not True:
+        errors.append("validated.json missing or failed fp32_full_fidelity_passed=True")
+    if receipt.get("diagnostic") is not False:
+        errors.append("validated.json must explicitly set diagnostic=False for deployment")
+    if receipt.get("numerical_validation_approved") is not True:
+        errors.append("validated.json missing or failed numerical_validation_approved=True")
 
     # 4. INT8 AUC preservation (< 1.0 percentage point = 0.01 raw AUC)
     for key_fp, key_q, label in (
@@ -219,7 +245,7 @@ def load_and_verify_deployment_bundle(
             errors.append(f"INT8 AUC preservation gate failed for {label}: delta={delta_pct:.4f} pp (>= 1.0 pp)")
 
     # 5. ONNX Runtime CPU session schema verification (input, outputs, expected feat_map shape)
-    if not errors:
+    if not errors and verify_session:
         try:
             sess = _create_cpu_session(model_path, intra_threads=4, inter_threads=1)
             try:

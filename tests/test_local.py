@@ -97,7 +97,8 @@ def test_report(tmp_path):
 
 
 def test_cam():
-    import torch
+    pytest.importorskip("torch", reason="Genuine gradient Grad-CAM test requires research/training env with PyTorch")
+    from src.explain.gradcam_research import gradcam as research_gradcam
 
     def tail(x, features):
         return (features[:, 0].mean((1, 2))[:, None],)
@@ -105,8 +106,8 @@ def test_cam():
     x = np.zeros((1, 3, 224, 224), np.float32)
     fmap = np.ones((1, 2, 7, 7), np.float32)
     rgb = np.zeros((224, 224, 3), np.uint8)
-    assert gradcam(rgb, x, fmap, tail, True).any()
-    assert not gradcam(rgb, x, fmap, tail, False).any()
+    assert research_gradcam(rgb, x, fmap, tail, True).any()
+    assert not research_gradcam(rgb, x, fmap, tail, False).any()
 
 
 def test_ui():
@@ -126,14 +127,25 @@ def test_app_two_steps(monkeypatch, tmp_path):
     api.radio.return_value = "Analyze Media"
     api.toggle.return_value = True
     api.selectbox.return_value = "auto"
+    api.slider.return_value = 0.05
+
+    btn_state = {"clicked": "Analyze Media"}
+
+    def _btn(label, *a, **kw):
+        return label == btn_state["clicked"]
 
     def _columns(spec):
         n = spec if isinstance(spec, int) else len(spec)
-        return [MagicMock() for _ in range(n)]
+        cols = []
+        for _ in range(n):
+            c = MagicMock()
+            c.button.side_effect = _btn
+            c.columns.side_effect = lambda sub: [MagicMock() for _ in range(sub if isinstance(sub, int) else len(sub))]
+            cols.append(c)
+        return cols
 
     api.columns.side_effect = _columns
-    # First call: Analyze Media clicked (True); sidebar Clear button is False
-    api.button.side_effect = lambda label, *a, **kw: label == "Analyze Media"
+    api.button.side_effect = _btn
     file = api.file_uploader.return_value
     file.name = "a.png"
     image = png(np.zeros((224, 224, 3), np.uint8))
@@ -177,6 +189,7 @@ def test_app_two_steps(monkeypatch, tmp_path):
             "verdict": "FAKE",
             "fake_probability": 0.82,
             "threshold_used": 0.74,
+            "review_band": 0.05,
             "model_version": "test-v1",
             "tta_enabled": True,
             "media_type": "PNG Image",
@@ -185,35 +198,44 @@ def test_app_two_steps(monkeypatch, tmp_path):
             "frames_analyzed": 1,
             "inference_latency_ms": 12.0,
             "total_latency_ms": 25.0,
+            "timings": {"inference_ms": 12.0, "total_ms": 25.0},
             "detector_backend": "haar",
             "detector_fallback_reason": None,
             "row_id": row_id,
             "images": (image, image, image),
             "frame_results": [],
-            "evidence_frame": {"frame_index": 0, "timestamp_sec": None, "fake_probability": 0.82, "selection_mode": "single_image"},
+            "evidence_frame": {"frame_index": 0, "timestamp_sec": None, "manipulation_score": 0.82, "selection_mode": "single_image"},
             "sha256": kw["sha256_hex"],
             "metadata": kw["metadata"],
             "filename": kw["filename"],
+            "pdf_bytes": None,
+            "pdf_saved_path": None,
+            "pdf_filename": None,
         }
 
     monkeypatch.setattr(ui, "_run_analysis", _fake_run_analysis)
-    monkeypatch.setattr(ui, "save_pdf", lambda *a, **kw: save_pdf(*a, root=tmp_path))
 
-    # First run clicks Analyze Media -> inserts 1 row with pdf_path=NULL
+    # Step 1: Analyze Media clicked -> inserts 1 row with pdf_path=NULL and NO automatic PDF generation
     ui.main()
     assert calls["count"] == 1
-    # Second rerun WITHOUT clicking Analyze Media -> must NOT re-run or duplicate row
-    api.button.side_effect = lambda label, *a, **kw: False
+    assert api.session_state["current_scan"]["pdf_bytes"] is None
+
+    # Rerun without clicking Generate Report -> still no PDF, no duplicate row
+    btn_state["clicked"] = None
     ui.main()
     assert calls["count"] == 1
+    assert api.session_state["current_scan"]["pdf_bytes"] is None
 
     with sqlite3.connect(tmp_path / "data/local_outputs.db") as db:
         assert db.execute("SELECT pdf_path FROM saved_outputs").fetchall() == [(None,)]
-        dl_kwargs = api.download_button.call_args.kwargs
-        dl_kwargs["on_click"](*dl_kwargs["args"])
+
+        # Step 2: Explicitly click Generate Report -> creates PDF once and updates pdf_path
+        btn_state["clicked"] = "Generate Report"
         ui.main()
+        assert api.session_state["current_scan"]["pdf_bytes"].startswith(b"%PDF")
         rows = db.execute("SELECT pdf_path FROM saved_outputs").fetchall()
         assert len(rows) == 1 and (tmp_path / rows[0][0]).read_bytes().startswith(b"%PDF")
+        assert calls["count"] == 1
 
 
 def test_only_saved_outputs(tmp_path):
