@@ -61,6 +61,7 @@ MEViT_Phase8_Research_Reports.zip
 /ffpp_test/
 /eval_outputs/
 /eval_outputs_*/
+/acceptance_inputs/
 /datasets/
 *.mp4
 *.avi
