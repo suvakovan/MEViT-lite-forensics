@@ -1,0 +1,33 @@
+{
+  "product_name": "ConvFormer-Nano",
+  "version": "1.0.0",
+  "architecture": "QuantaConvViT (Compact MEViT-B4 + 3 frozen SRM filters)",
+  "platform": "Windows 10/11 x64",
+  "installer_filename": "ConvFormer-Nano-Setup-v1.0.0-x64.exe",
+  "installer_size_bytes": 362379087,
+  "installer_sha256": "5ad166faf622ea2cb8c6830132d7325f7ddf4ceee1ed4d2a322a6f2c5a1c21c9",
+  "model_size_bytes": 106451222,
+  "model_sha256": "49ec8c908866813741263b62126cb49e2aea19abc841be2c6c0b2ece9d08f240",
+  "source_commit": "a95f7252fe34e183ee095e729989360038e3e5a2",
+  "build_date": "2026-12-30",
+  "release_status": "release_candidate",
+  "offline_supported": true,
+  "digital_signature_present": false,
+  "production_approved": false,
+  "public_distribution_approved": false,
+  "target_laptop_benchmark_passed": false,
+  "clean_installation_passed": false,
+  "license_review_completed": false,
+  "acceptance_tests_completed": false,
+  "application_license": "PENDING",
+  "sourceforge_eligibility": "REQUIRES_REVIEW",
+  "open_blockers": [
+    "Bundled PyAV/FFmpeg GPL codecs (libx264, libx265) and Apache-2.0 opencore-amr compatibility review",
+    "Training dataset (FF++) model redistribution permission verification",
+    "Original ConvFormer-Nano software license selection",
+    "SourceForge closed/unlicensed software eligibility review",
+    "Phase 11D clean-machine verification without Python",
+    "Target Intel Core i5-1135G7 real-image latency benchmark",
+    "Code signing decision (installer is currently unsigned)"
+  ]
+}
