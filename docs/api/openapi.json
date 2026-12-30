@@ -1,0 +1,1172 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ConvFormer-Nano API",
+    "description": "CPU-powered deepfake and AI-generated face analysis using QuantaConvViT (Compact MEViT-B4 + 3 frozen SRM filters). Academic Demonstration Mode.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Health",
+        "operationId": "health_v1_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/model": {
+      "get": {
+        "tags": [
+          "Model & Usage"
+        ],
+        "summary": "Model Info",
+        "operationId": "model_info_v1_model_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelInfoResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/v1/usage": {
+      "get": {
+        "tags": [
+          "Model & Usage"
+        ],
+        "summary": "My Usage",
+        "operationId": "my_usage_v1_usage_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/v1/analyze": {
+      "post": {
+        "tags": [
+          "Analysis"
+        ],
+        "summary": "Analyze Media",
+        "operationId": "analyze_media_v1_analyze_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Detection mode: fast, balanced, or conservative (video only).",
+              "default": "balanced",
+              "title": "Mode"
+            },
+            "description": "Detection mode: fast, balanced, or conservative (video only)."
+          },
+          {
+            "name": "use_tta",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional compatibility flag; must match mode.",
+              "title": "Use Tta"
+            },
+            "description": "Optional compatibility flag; must match mode."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_analyze_media_v1_analyze_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyzeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analyze/evidence": {
+      "post": {
+        "tags": [
+          "Analysis"
+        ],
+        "summary": "Analyze Evidence",
+        "operationId": "analyze_evidence_v1_analyze_evidence_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "balanced",
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "use_tta",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Use Tta"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_analyze_evidence_v1_analyze_evidence_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analyze/report": {
+      "post": {
+        "tags": [
+          "Analysis"
+        ],
+        "summary": "Analyze Report",
+        "operationId": "analyze_report_v1_analyze_report_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "balanced",
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "use_tta",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Use Tta"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_analyze_report_v1_analyze_report_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AnalyzeResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "media_type": {
+            "type": "string",
+            "title": "Media Type"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "REAL",
+              "FAKE",
+              "NO_FACE"
+            ],
+            "title": "Verdict"
+          },
+          "fake_probability": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fake Probability"
+          },
+          "manipulation_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manipulation Score"
+          },
+          "threshold_used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold Used"
+          },
+          "threshold_margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold Margin"
+          },
+          "review_recommended": {
+            "type": "boolean",
+            "title": "Review Recommended",
+            "default": false
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "metadata_status": {
+            "type": "string",
+            "title": "Metadata Status"
+          },
+          "frames_analyzed": {
+            "type": "integer",
+            "title": "Frames Analyzed"
+          },
+          "tta_enabled": {
+            "type": "boolean",
+            "title": "Tta Enabled"
+          },
+          "detection_mode": {
+            "type": "string",
+            "title": "Detection Mode"
+          },
+          "inference_latency_ms": {
+            "type": "number",
+            "title": "Inference Latency Ms"
+          },
+          "latency_ms": {
+            "type": "number",
+            "title": "Latency Ms"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "api_version": {
+            "type": "string",
+            "title": "Api Version"
+          },
+          "execution_provider": {
+            "type": "string",
+            "title": "Execution Provider",
+            "default": "CPUExecutionProvider"
+          },
+          "academic_mode": {
+            "type": "boolean",
+            "title": "Academic Mode",
+            "default": true
+          },
+          "disclaimer": {
+            "type": "string",
+            "title": "Disclaimer"
+          },
+          "frames_sampled": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frames Sampled"
+          },
+          "frames_without_face": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frames Without Face"
+          },
+          "evidence_frame_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Frame Index"
+          },
+          "mean_manipulation_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Manipulation Score"
+          },
+          "maximum_frame_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum Frame Score"
+          },
+          "video_duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Duration Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "media_type",
+          "verdict",
+          "sha256",
+          "metadata_status",
+          "frames_analyzed",
+          "tta_enabled",
+          "detection_mode",
+          "inference_latency_ms",
+          "latency_ms",
+          "api_version",
+          "disclaimer"
+        ],
+        "title": "AnalyzeResponse"
+      },
+      "Body_analyze_evidence_v1_analyze_evidence_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_analyze_evidence_v1_analyze_evidence_post"
+      },
+      "Body_analyze_media_v1_analyze_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_analyze_media_v1_analyze_post"
+      },
+      "Body_analyze_report_v1_analyze_report_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_analyze_report_v1_analyze_report_post"
+      },
+      "EvidenceResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "media_type": {
+            "type": "string",
+            "title": "Media Type"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "REAL",
+              "FAKE",
+              "NO_FACE"
+            ],
+            "title": "Verdict"
+          },
+          "fake_probability": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fake Probability"
+          },
+          "manipulation_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manipulation Score"
+          },
+          "threshold_used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold Used"
+          },
+          "threshold_margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold Margin"
+          },
+          "review_recommended": {
+            "type": "boolean",
+            "title": "Review Recommended",
+            "default": false
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "metadata_status": {
+            "type": "string",
+            "title": "Metadata Status"
+          },
+          "frames_analyzed": {
+            "type": "integer",
+            "title": "Frames Analyzed"
+          },
+          "tta_enabled": {
+            "type": "boolean",
+            "title": "Tta Enabled"
+          },
+          "detection_mode": {
+            "type": "string",
+            "title": "Detection Mode"
+          },
+          "inference_latency_ms": {
+            "type": "number",
+            "title": "Inference Latency Ms"
+          },
+          "latency_ms": {
+            "type": "number",
+            "title": "Latency Ms"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "api_version": {
+            "type": "string",
+            "title": "Api Version"
+          },
+          "execution_provider": {
+            "type": "string",
+            "title": "Execution Provider",
+            "default": "CPUExecutionProvider"
+          },
+          "academic_mode": {
+            "type": "boolean",
+            "title": "Academic Mode",
+            "default": true
+          },
+          "disclaimer": {
+            "type": "string",
+            "title": "Disclaimer"
+          },
+          "frames_sampled": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frames Sampled"
+          },
+          "frames_without_face": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frames Without Face"
+          },
+          "evidence_frame_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Frame Index"
+          },
+          "mean_manipulation_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Manipulation Score"
+          },
+          "maximum_frame_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum Frame Score"
+          },
+          "video_duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Duration Seconds"
+          },
+          "face_crop_png_b64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Crop Png B64"
+          },
+          "spatial_activation_heatmap_png_b64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spatial Activation Heatmap Png B64"
+          },
+          "ela_q90_png_b64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ela Q90 Png B64"
+          },
+          "explainability_note": {
+            "type": "string",
+            "title": "Explainability Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "media_type",
+          "verdict",
+          "sha256",
+          "metadata_status",
+          "frames_analyzed",
+          "tta_enabled",
+          "detection_mode",
+          "inference_latency_ms",
+          "latency_ms",
+          "api_version",
+          "disclaimer",
+          "explainability_note"
+        ],
+        "title": "EvidenceResponse"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
+            "title": "Status"
+          },
+          "api_version": {
+            "type": "string",
+            "title": "Api Version"
+          },
+          "model_loaded": {
+            "type": "boolean",
+            "title": "Model Loaded"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "model_ready": {
+            "type": "boolean",
+            "title": "Model Ready"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
+          },
+          "execution_provider": {
+            "type": "string",
+            "title": "Execution Provider",
+            "default": "CPUExecutionProvider"
+          },
+          "academic_mode": {
+            "type": "boolean",
+            "title": "Academic Mode",
+            "default": true
+          },
+          "timestamp": {
+            "type": "string",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "api_version",
+          "model_loaded",
+          "model_ready",
+          "timestamp"
+        ],
+        "title": "HealthResponse"
+      },
+      "ModelInfoResponse": {
+        "properties": {
+          "product_name": {
+            "type": "string",
+            "title": "Product Name"
+          },
+          "architecture_name": {
+            "type": "string",
+            "title": "Architecture Name"
+          },
+          "software_version": {
+            "type": "string",
+            "title": "Software Version"
+          },
+          "api_version": {
+            "type": "string",
+            "title": "Api Version"
+          },
+          "model_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Version"
+          },
+          "input_dimensions": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Input Dimensions"
+          },
+          "supported_formats": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Supported Formats"
+          },
+          "available_detection_modes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Available Detection Modes"
+          },
+          "image_thresholds": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Image Thresholds"
+          },
+          "video_thresholds": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Video Thresholds"
+          },
+          "execution_provider": {
+            "type": "string",
+            "title": "Execution Provider",
+            "default": "CPUExecutionProvider"
+          },
+          "max_file_size_mb": {
+            "type": "integer",
+            "title": "Max File Size Mb"
+          },
+          "max_video_seconds": {
+            "type": "integer",
+            "title": "Max Video Seconds"
+          },
+          "academic_mode": {
+            "type": "boolean",
+            "title": "Academic Mode"
+          },
+          "production_approved": {
+            "type": "boolean",
+            "title": "Production Approved"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_name",
+          "architecture_name",
+          "software_version",
+          "api_version",
+          "supported_formats",
+          "available_detection_modes",
+          "image_thresholds",
+          "video_thresholds",
+          "max_file_size_mb",
+          "max_video_seconds",
+          "academic_mode",
+          "production_approved",
+          "limitations"
+        ],
+        "title": "ModelInfoResponse"
+      },
+      "UsageResponse": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "key_prefix": {
+            "type": "string",
+            "title": "Key Prefix"
+          },
+          "auth_source": {
+            "type": "string",
+            "enum": [
+              "env_secret",
+              "sqlite_key"
+            ],
+            "title": "Auth Source"
+          },
+          "total_requests": {
+            "type": "integer",
+            "title": "Total Requests"
+          },
+          "today_requests": {
+            "type": "integer",
+            "title": "Today Requests"
+          },
+          "daily_limit": {
+            "type": "integer",
+            "title": "Daily Limit"
+          },
+          "remaining_daily_quota": {
+            "type": "integer",
+            "title": "Remaining Daily Quota"
+          },
+          "image_requests": {
+            "type": "integer",
+            "title": "Image Requests"
+          },
+          "video_requests": {
+            "type": "integer",
+            "title": "Video Requests"
+          },
+          "failed_requests": {
+            "type": "integer",
+            "title": "Failed Requests"
+          },
+          "average_latency_ms": {
+            "type": "number",
+            "title": "Average Latency Ms"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "expired": {
+            "type": "boolean",
+            "title": "Expired",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "key_prefix",
+          "auth_source",
+          "total_requests",
+          "today_requests",
+          "daily_limit",
+          "remaining_daily_quota",
+          "image_requests",
+          "video_requests",
+          "failed_requests",
+          "average_latency_ms"
+        ],
+        "title": "UsageResponse"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "APIKeyHeader": {
+        "type": "apiKey",
+        "description": "API key issued via local Developer Console or CFN_API_KEY.",
+        "in": "header",
+        "name": "X-API-Key"
+      }
+    }
+  }
+}

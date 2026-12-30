@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>ConvFormer-Nano — Developer Console</title>
+  <link rel="stylesheet" href="/static/styles.css"/>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="/assets/logo.png" alt="ConvFormer-Nano Lynx Logo"/>
+      <div>
+        <div class="brand-name">ConvFormer-Nano</div>
+        <div class="brand-sub">Developer Console &middot; QuantaConvViT</div>
+      </div>
+    </div>
+    <nav id="nav">
+      <button data-page="overview" class="active">Overview</button>
+      <button data-page="keys">API Keys</button>
+      <button data-page="playground">API Playground</button>
+      <button data-page="usage">Usage</button>
+      <button data-page="docs">Documentation</button>
+      <button data-page="settings">Settings</button>
+      <button data-page="about">About</button>
+    </nav>
+    <div style="margin-top:auto;">
+      <span class="badge warn">Academic Demonstration Mode</span>
+    </div>
+  </aside>
+
+  <main>
+    <section id="page-overview" class="page">
+      <h1>Overview</h1>
+      <p class="subtitle">100% offline local API management console (loopback only).</p>
+      <div class="grid" id="ov-kpis"></div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between;">
+          <div><strong>Local Inference API</strong> <span id="ov-addr" class="badge">http://127.0.0.1:8000</span></div>
+          <button class="btn" id="btn-refresh-ov">Refresh</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="page-keys" class="page hidden">
+      <h1>API Keys</h1>
+      <p class="subtitle">Keys are stored as SHA-256 hashes only inside local <code>data/api_keys.db</code>.</p>
+      <div class="card">
+        <div class="row">
+          <input id="key-label" placeholder="Key label (e.g. Local App)" maxlength="80" style="min-width:220px;"/>
+          <input id="key-limit" type="number" min="1" max="100000" value="100" style="width:120px;" title="Daily limit"/>
+          <input id="key-exp" type="date" title="Optional expiration"/>
+          <button id="btn-create-key" class="btn primary">Create API Key</button>
+        </div>
+        <div id="new-key-panel" class="secret-box hidden">
+          <div style="color:#d29922;font-weight:700;">Save this key now — it will never be shown again.</div>
+          <pre id="new-key-value" style="margin:8px 0;"></pre>
+          <div class="row">
+            <button id="btn-copy-key" class="btn primary">Copy Key</button>
+            <button id="btn-hide-key" class="btn">Close</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <table>
+          <thead><tr><th>Label</th><th>Prefix</th><th>Status</th><th>Today / Limit</th><th>Total</th><th>Last Used</th><th>Actions</th></tr></thead>
+          <tbody id="keys-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="page-playground" class="page hidden">
+      <h1>API Playground</h1>
+      <p class="subtitle">Submit real authenticated requests to <code>POST /v1/analyze</code>. Keys remain in memory only.</p>
+      <div class="card">
+        <div class="row" style="margin-bottom:12px;">
+          <input id="pg-key" type="password" placeholder="X-API-Key (cfn_live_...)" style="min-width:280px;" autocomplete="off"/>
+          <select id="pg-mode">
+            <option value="balanced">Balanced (Flip-TTA)</option>
+            <option value="fast">Fast (Single-pass)</option>
+            <option value="conservative">Conservative (Video Low-FPR)</option>
+          </select>
+          <input id="pg-file" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4"/>
+        </div>
+        <div class="row">
+          <button id="btn-pg-run" class="btn primary">Analyze</button>
+          <button id="btn-pg-clear" class="btn">Clear</button>
+          <button id="btn-pg-copy" class="btn">Copy JSON</button>
+          <span id="pg-status" class="badge">Ready</span>
+        </div>
+        <pre id="pg-output">No request submitted yet.</pre>
+      </div>
+    </section>
+
+    <section id="page-usage" class="page hidden">
+      <h1>Usage</h1>
+      <p class="subtitle">Aggregate daily usage counters from local <code>api_usage</code> table (no images or verdicts stored).</p>
+      <div class="grid" id="usage-kpis"></div>
+      <div class="card">
+        <canvas id="usage-chart" width="680" height="220" style="width:100%;max-width:680px;"></canvas>
+      </div>
+    </section>
+
+    <section id="page-docs" class="page hidden">
+      <h1>Documentation</h1>
+      <p class="subtitle">Offline interactive API documentation served directly from localhost.</p>
+      <div class="card">
+        <p><a href="http://127.0.0.1:8000/docs" target="_blank" style="color:#f0f6fc;">Interactive API Docs (/docs)</a></p>
+        <p><a href="http://127.0.0.1:8000/redoc" target="_blank" style="color:#f0f6fc;">API Reference (/redoc)</a></p>
+        <p><a href="http://127.0.0.1:8000/openapi.json" target="_blank" style="color:#f0f6fc;">OpenAPI JSON (/openapi.json)</a></p>
+      </div>
+      <div class="card">
+        <strong>Quick cURL Example</strong>
+        <pre>curl -X POST "http://127.0.0.1:8000/v1/analyze?mode=balanced" \
+  -H "X-API-Key: &lt;YOUR_API_KEY&gt;" \
+  -F "file=@sample.jpg"</pre>
+      </div>
+    </section>
+
+    <section id="page-settings" class="page hidden">
+      <h1>Settings</h1>
+      <div class="card" id="settings-body">Loading...</div>
+    </section>
+
+    <section id="page-about" class="page hidden">
+      <h1>About</h1>
+      <div class="card">
+        <p><strong>ConvFormer-Nano Developer Console</strong> &middot; Powered by <strong>QuantaConvViT</strong></p>
+        <p><em>Attention Alone Is Not Enough.</em></p>
+        <p style="color:#8b949e;font-size:.88rem;">
+          CPU-only ONNX Runtime (<code>CPUExecutionProvider</code>). Sequential video inference only.
+          Spatial Activation Heatmap is NOT class-specific Grad-CAM. Manipulation Score is uncalibrated.
+          <code>production_approved = false</code>.
+        </p>
+      </div>
+    </section>
+  </main>
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>
