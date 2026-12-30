@@ -34,6 +34,166 @@ BUNDLE_REQUIRED_FILES = (
 ACTIVE_VALIDATION_POLICY = "phase8b_v1"
 EXPECTED_DEPLOYMENT_ZIP_SHA256 = "9077f07f1fd183cb8aa289462d10f71d03d36bbb97eb2021d21ce68aa6d6ccd2"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CPU_THREADS_ENV_VAR = "CFN_CPU_THREADS"
+DEFAULT_INTER_THREADS = 1
+MAX_CPU_THREADS = 64
+
+_GRAPH_OPT_LEVEL_MAP: dict[str, ort.GraphOptimizationLevel] = {
+    "ORT_DISABLE_ALL": ort.GraphOptimizationLevel.ORT_DISABLE_ALL,
+    "ORT_ENABLE_BASIC": ort.GraphOptimizationLevel.ORT_ENABLE_BASIC,
+    "ORT_ENABLE_EXTENDED": ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED,
+    "ORT_ENABLE_ALL": ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
+}
+
+_EXECUTION_MODE_MAP: dict[str, ort.ExecutionMode] = {
+    "ORT_SEQUENTIAL": ort.ExecutionMode.ORT_SEQUENTIAL,
+    "ORT_PARALLEL": ort.ExecutionMode.ORT_PARALLEL,
+}
+
+
+def _validate_thread_count(value: Any, *, source: str, max_threads: int = MAX_CPU_THREADS) -> int:
+    """Validate a CPU thread count from constructor args or environment variables."""
+    if isinstance(value, bool):
+        raise ValueError(f"{source} must be a positive integer, not bool ({value!r})")
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped or not stripped.isdigit():
+            raise ValueError(f"{source} must be a positive integer string, got {value!r}")
+        parsed = int(stripped)
+    elif isinstance(value, (int, np.integer)):
+        parsed = int(value)
+    else:
+        raise ValueError(f"{source} must be a positive integer, got {type(value).__name__} ({value!r})")
+
+    if parsed < 1:
+        raise ValueError(f"{source} must be >= 1, got {parsed}")
+    if parsed > max_threads:
+        raise ValueError(f"{source} must be <= {max_threads}, got {parsed}")
+    return parsed
+
+
+def resolve_cpu_threads(
+    explicit: int | None = None,
+    *,
+    env_var: str = CPU_THREADS_ENV_VAR,
+    logical_cpu_count: int | None = None,
+    max_threads: int = MAX_CPU_THREADS,
+) -> int:
+    """Resolve ONNX Runtime intra-op CPU thread count safely without mutating global state.
+
+    Priority:
+    1. Explicit constructor argument (when not ``None``)
+    2. ``CFN_CPU_THREADS`` environment variable (when set and non-empty)
+    3. Conservative automatic fallback: ``min(4, max(1, (cpu_count or 4) // 2))``
+    """
+    if explicit is not None:
+        return _validate_thread_count(explicit, source="intra_threads", max_threads=max_threads)
+
+    env_raw = os.environ.get(env_var)
+    if env_raw is not None and env_raw.strip() != "":
+        return _validate_thread_count(env_raw, source=env_var, max_threads=max_threads)
+
+    if logical_cpu_count is None:
+        count = os.cpu_count()
+    else:
+        if isinstance(logical_cpu_count, bool) or not isinstance(logical_cpu_count, int) or logical_cpu_count < 1:
+            raise ValueError(f"logical_cpu_count must be a positive integer or None, got {logical_cpu_count!r}")
+        count = logical_cpu_count
+
+    effective_count = count if (isinstance(count, int) and count >= 1) else 4
+    return min(4, max(1, effective_count // 2))
+
+
+def _resolve_graph_opt_level(level: ort.GraphOptimizationLevel | str) -> ort.GraphOptimizationLevel:
+    if isinstance(level, ort.GraphOptimizationLevel):
+        return level
+    if isinstance(level, str):
+        key = level.strip().upper()
+        if key in _GRAPH_OPT_LEVEL_MAP:
+            return _GRAPH_OPT_LEVEL_MAP[key]
+    raise ValueError(
+        f"Unsupported graph_optimization_level {level!r}; expected one of {tuple(_GRAPH_OPT_LEVEL_MAP)}"
+    )
+
+
+def _resolve_execution_mode(mode: ort.ExecutionMode | str) -> ort.ExecutionMode:
+    if isinstance(mode, ort.ExecutionMode):
+        return mode
+    if isinstance(mode, str):
+        key = mode.strip().upper()
+        if key in _EXECUTION_MODE_MAP:
+            return _EXECUTION_MODE_MAP[key]
+    raise ValueError(f"Unsupported execution_mode {mode!r}; expected one of {tuple(_EXECUTION_MODE_MAP)}")
+
+
+def get_ort_default_session_options() -> dict[str, Any]:
+    """Inspect default ``onnxruntime.SessionOptions`` values in the installed runtime."""
+    defaults = ort.SessionOptions()
+    return {
+        "onnxruntime_version": ort.__version__,
+        "graph_optimization_level": defaults.graph_optimization_level.name,
+        "execution_mode": defaults.execution_mode.name,
+        "intra_op_num_threads": int(defaults.intra_op_num_threads),
+        "inter_op_num_threads": int(defaults.inter_op_num_threads),
+        "enable_mem_pattern": bool(defaults.enable_mem_pattern),
+        "enable_cpu_mem_arena": bool(defaults.enable_cpu_mem_arena),
+        "available_providers": list(ort.get_available_providers()),
+    }
+
+
+def create_cpu_session_options(
+    *,
+    intra_threads: int | None = None,
+    inter_threads: int = DEFAULT_INTER_THREADS,
+    graph_optimization_level: ort.GraphOptimizationLevel | str = ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
+    execution_mode: ort.ExecutionMode | str = ort.ExecutionMode.ORT_SEQUENTIAL,
+    enable_mem_pattern: bool = True,
+    enable_cpu_mem_arena: bool = True,
+    intra_op_allow_spinning: bool | None = None,
+    inter_op_allow_spinning: bool | None = None,
+    extra_session_config: dict[str, str] | None = None,
+) -> ort.SessionOptions:
+    """Create validated, CPU-only ONNX Runtime ``SessionOptions``.
+
+    Spinning flags default to ``None`` (preserve ORT's own default behavior unless
+    explicitly overridden). When set to ``bool``, applies the documented ORT session
+    configuration entries ``session.intra_op.allow_spinning`` and
+    ``session.inter_op.allow_spinning``.
+    """
+    resolved_intra = resolve_cpu_threads(intra_threads)
+    resolved_inter = _validate_thread_count(inter_threads, source="inter_threads")
+    resolved_opt = _resolve_graph_opt_level(graph_optimization_level)
+    resolved_mode = _resolve_execution_mode(execution_mode)
+
+    if not isinstance(enable_mem_pattern, bool):
+        raise ValueError(f"enable_mem_pattern must be bool, got {enable_mem_pattern!r}")
+    if not isinstance(enable_cpu_mem_arena, bool):
+        raise ValueError(f"enable_cpu_mem_arena must be bool, got {enable_cpu_mem_arena!r}")
+    if intra_op_allow_spinning is not None and not isinstance(intra_op_allow_spinning, bool):
+        raise ValueError(f"intra_op_allow_spinning must be bool or None, got {intra_op_allow_spinning!r}")
+    if inter_op_allow_spinning is not None and not isinstance(inter_op_allow_spinning, bool):
+        raise ValueError(f"inter_op_allow_spinning must be bool or None, got {inter_op_allow_spinning!r}")
+
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = resolved_opt
+    opts.execution_mode = resolved_mode
+    opts.intra_op_num_threads = resolved_intra
+    opts.inter_op_num_threads = resolved_inter
+    opts.enable_mem_pattern = enable_mem_pattern
+    opts.enable_cpu_mem_arena = enable_cpu_mem_arena
+
+    if intra_op_allow_spinning is not None:
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "1" if intra_op_allow_spinning else "0")
+    if inter_op_allow_spinning is not None:
+        opts.add_session_config_entry("session.inter_op.allow_spinning", "1" if inter_op_allow_spinning else "0")
+    if extra_session_config is not None:
+        if not isinstance(extra_session_config, dict):
+            raise ValueError("extra_session_config must be a dict[str, str] or None")
+        for key, val in extra_session_config.items():
+            if not isinstance(key, str) or not isinstance(val, str):
+                raise ValueError(f"extra_session_config entries must be strings, got ({key!r}, {val!r})")
+            opts.add_session_config_entry(key, val)
+    return opts
 
 
 def resolve_bundle_dir(project_root: Path | None = None) -> Path:
@@ -247,7 +407,7 @@ def load_and_verify_deployment_bundle(
     # 5. ONNX Runtime CPU session schema verification (input, outputs, expected feat_map shape)
     if not errors and verify_session:
         try:
-            sess = _create_cpu_session(model_path, intra_threads=4, inter_threads=1)
+            sess = _create_cpu_session(model_path, intra_threads=None, inter_threads=DEFAULT_INTER_THREADS)
             try:
                 inputs = sess.get_inputs()
                 outputs = sess.get_outputs()
@@ -449,17 +609,34 @@ def _verify_calibrated_sidecar(meta_path: Path, meta: dict[str, Any]) -> None:
             )
 
 
-def _create_cpu_session(onnx_path: Path, intra_threads: int = 4, inter_threads: int = 1) -> ort.InferenceSession:
-    if isinstance(intra_threads, bool) or not isinstance(intra_threads, int) or intra_threads < 1:
-        raise ValueError("intra_threads must be a positive integer")
-    if isinstance(inter_threads, bool) or not isinstance(inter_threads, int) or inter_threads < 1:
-        raise ValueError("inter_threads must be a positive integer")
+def _create_cpu_session(
+    onnx_path: Path,
+    intra_threads: int | None = None,
+    inter_threads: int = DEFAULT_INTER_THREADS,
+    *,
+    graph_optimization_level: ort.GraphOptimizationLevel | str = ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
+    execution_mode: ort.ExecutionMode | str = ort.ExecutionMode.ORT_SEQUENTIAL,
+    enable_mem_pattern: bool = True,
+    enable_cpu_mem_arena: bool = True,
+    intra_op_allow_spinning: bool | None = None,
+    inter_op_allow_spinning: bool | None = None,
+    extra_session_config: dict[str, str] | None = None,
+) -> ort.InferenceSession:
+    resolved_intra = resolve_cpu_threads(intra_threads)
+    resolved_inter = _validate_thread_count(inter_threads, source="inter_threads")
     if not Path(onnx_path).is_file():
         raise FileNotFoundError(f"ONNX model not found: {onnx_path}")
-    opts = ort.SessionOptions()
-    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    opts.intra_op_num_threads = intra_threads
-    opts.inter_op_num_threads = inter_threads
+    opts = create_cpu_session_options(
+        intra_threads=resolved_intra,
+        inter_threads=resolved_inter,
+        graph_optimization_level=graph_optimization_level,
+        execution_mode=execution_mode,
+        enable_mem_pattern=enable_mem_pattern,
+        enable_cpu_mem_arena=enable_cpu_mem_arena,
+        intra_op_allow_spinning=intra_op_allow_spinning,
+        inter_op_allow_spinning=inter_op_allow_spinning,
+        extra_session_config=extra_session_config,
+    )
     session = ort.InferenceSession(str(onnx_path), opts, providers=["CPUExecutionProvider"])
     active = session.get_providers()
     if active != ["CPUExecutionProvider"]:
@@ -474,12 +651,34 @@ class ONNXDeepfakeEngine:
         self,
         onnx_path: str | Path,
         meta_path: str | Path | None = None,
-        intra_threads: int = 4,
+        intra_threads: int | None = None,
+        *,
+        inter_threads: int = DEFAULT_INTER_THREADS,
+        graph_optimization_level: ort.GraphOptimizationLevel | str = ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
+        execution_mode: ort.ExecutionMode | str = ort.ExecutionMode.ORT_SEQUENTIAL,
+        enable_mem_pattern: bool = True,
+        enable_cpu_mem_arena: bool = True,
+        intra_op_allow_spinning: bool | None = None,
+        inter_op_allow_spinning: bool | None = None,
+        extra_session_config: dict[str, str] | None = None,
     ) -> None:
         self.onnx_path = Path(onnx_path)
         self.meta_path = Path(meta_path) if meta_path is not None else None
-        self.intra_threads = int(intra_threads)
-        self.inter_threads = 1
+        self.intra_threads = resolve_cpu_threads(intra_threads)
+        self.inter_threads = _validate_thread_count(inter_threads, source="inter_threads")
+        resolved_opt = _resolve_graph_opt_level(graph_optimization_level)
+        resolved_mode = _resolve_execution_mode(execution_mode)
+        self.runtime_config: dict[str, Any] = {
+            "intra_op_num_threads": self.intra_threads,
+            "inter_op_num_threads": self.inter_threads,
+            "graph_optimization_level": resolved_opt.name,
+            "execution_mode": resolved_mode.name,
+            "enable_mem_pattern": bool(enable_mem_pattern),
+            "enable_cpu_mem_arena": bool(enable_cpu_mem_arena),
+            "intra_op_allow_spinning": intra_op_allow_spinning,
+            "inter_op_allow_spinning": inter_op_allow_spinning,
+            "providers": ["CPUExecutionProvider"],
+        }
         self.metadata: dict[str, Any] | None = None
         self.thresholds: dict[str, Any] | None = None
         self.default_tta_enabled: bool = False
@@ -502,7 +701,18 @@ class ONNXDeepfakeEngine:
             self.model_version = str(meta.get("model_version") or meta.get("exp_name") or "unknown")
             self.metadata = meta
 
-        self.session = _create_cpu_session(self.onnx_path, intra_threads=self.intra_threads, inter_threads=self.inter_threads)
+        self.session = _create_cpu_session(
+            self.onnx_path,
+            intra_threads=self.intra_threads,
+            inter_threads=self.inter_threads,
+            graph_optimization_level=resolved_opt,
+            execution_mode=resolved_mode,
+            enable_mem_pattern=enable_mem_pattern,
+            enable_cpu_mem_arena=enable_cpu_mem_arena,
+            intra_op_allow_spinning=intra_op_allow_spinning,
+            inter_op_allow_spinning=inter_op_allow_spinning,
+            extra_session_config=extra_session_config,
+        )
         inputs = self.session.get_inputs()
         if len(inputs) != 1:
             self.close()
