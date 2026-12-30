@@ -13,6 +13,10 @@ __pycache__/
 *.db*
 data/*.db
 data/*.db-*
+data/api_keys.db
+data/api_keys.db-wal
+data/api_keys.db-shm
+data/api_keys.db-journal
 *.sqlite*
 *.pt
 *.pt.gz
