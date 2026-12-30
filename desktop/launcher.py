@@ -15,6 +15,7 @@ import ctypes
 import importlib
 import json
 import logging
+import multiprocessing
 from pathlib import Path
 import sys
 import threading
@@ -132,6 +133,8 @@ def run_dry_run_check(paths: DesktopPaths) -> dict[str, Any]:
         pywebview_ok = False
     return {
         "product": f"{PRODUCT_NAME} v{PRODUCT_VERSION}",
+        "is_frozen": bool(getattr(sys, "frozen", False)),
+        "exe_path": sys.executable,
         "resource_root": str(paths.resource_root),
         "model_bundle_dir": str(paths.model_bundle_dir),
         "user_data_root": str(paths.user_data_root),
@@ -317,7 +320,28 @@ def launch_desktop(*, browser_fallback: bool = False) -> int:
     return 0
 
 
+def _safe_write_json(payload: dict[str, Any], out_path: Path | None) -> None:
+    text = json.dumps(payload, indent=2)
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+    if sys.stdout is not None:
+        try:
+            print(text)
+        except Exception:
+            pass
+
+
+def _show_fatal_error_dialog(message: str) -> None:
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        try:
+            ctypes.windll.user32.MessageBoxW(0, message, f"{PRODUCT_NAME} — Startup Error", 0x10)
+        except Exception:
+            pass
+
+
 def main() -> int:
+    multiprocessing.freeze_support()
     p = argparse.ArgumentParser(description=f"{PRODUCT_NAME} v{PRODUCT_VERSION} Desktop Launcher")
     p.add_argument("--server-worker", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--port", type=int, default=8520, help=argparse.SUPPRESS)
@@ -325,17 +349,30 @@ def main() -> int:
     p.add_argument("--browser-fallback", action="store_true", help="Open localhost dashboard in default browser.")
     p.add_argument("--dry-run-check", action="store_true", help="Check dependencies, paths, bundle, and WebView2.")
     p.add_argument("--smoke-server-only", action="store_true", help="Start and cleanly stop owned server for smoke verification.")
+    p.add_argument("--out", type=Path, default=None, help="Optional JSON output file for diagnostic modes.")
     args = p.parse_args()
 
     if args.server_worker:
         return _run_server_worker(args.app, args.port)
     if args.dry_run_check:
-        print(json.dumps(run_dry_run_check(resolve_desktop_paths()), indent=2))
-        return 0
+        try:
+            _safe_write_json(run_dry_run_check(resolve_desktop_paths()), args.out)
+            return 0
+        except Exception as exc:
+            _safe_write_json({"error": repr(exc)}, args.out)
+            return 1
     if args.smoke_server_only:
-        print(json.dumps(run_smoke_server_only(resolve_desktop_paths()), indent=2))
-        return 0
-    return launch_desktop(browser_fallback=args.browser_fallback)
+        try:
+            _safe_write_json(run_smoke_server_only(resolve_desktop_paths()), args.out)
+            return 0
+        except Exception as exc:
+            _safe_write_json({"error": repr(exc)}, args.out)
+            return 1
+    try:
+        return launch_desktop(browser_fallback=args.browser_fallback)
+    except Exception as exc:
+        _show_fatal_error_dialog(f"{exc}")
+        raise
 
 
 if __name__ == "__main__":

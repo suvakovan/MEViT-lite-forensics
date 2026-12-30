@@ -51,6 +51,7 @@ logs/
 *.exe
 *.msi
 *.spec
+!packaging/windows/ConvFormer-Nano.spec
 MEViT_Phase8_Deployment.zip
 MEViT_Phase8_Research_Reports.zip
 /ffpp/

@@ -1,0 +1,8 @@
+# ConvFormer-Nano Windows x64 Build-Only Dependencies (Phase 11B)
+# Install ONLY inside %LOCALAPPDATA%\ConvFormer-Desktop-Build — never globally or in training venv.
+-r requirements_desktop.txt
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+pefile==2024.8.26
+altgraph==0.17.5
+pywin32-ctypes==0.2.3

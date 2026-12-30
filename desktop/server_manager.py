@@ -142,6 +142,8 @@ def build_streamlit_args(app_script: Path, port: int) -> list[str]:
     return [
         "run",
         str(app_script),
+        "--global.developmentMode",
+        "false",
         "--server.address",
         LOOPBACK,
         "--server.port",
