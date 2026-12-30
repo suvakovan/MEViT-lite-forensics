@@ -17,6 +17,7 @@ reportlab>=4.2,<5
 pillow>=11,<13
 av>=14,<17
 exifread>=3,<4
+cryptography>=43,<47
 pytest>=8,<10
 
 # Desktop shell (Microsoft Edge WebView2 via pythonnet/WebView2)

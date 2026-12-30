@@ -81,7 +81,17 @@ from src.export.onnx_inference import (
     load_and_verify_deployment_bundle,
     resolve_bundle_dir,
 )
+from desktop import PRODUCT_NAME, PRODUCT_VERSION
 from src.report.pdf_generator import DISCLAIMER, generate_forensic_pdf
+from src.updates import (
+    UpdateCheckResult,
+    check_for_updates,
+    get_default_config as get_update_config,
+    load_update_preferences,
+    record_dismissed_version,
+    validate_https_url,
+)
+from src.updates.preferences import resolve_update_prefs_path
 
 ALLOWED_EXTENSIONS = ("jpg", "jpeg", "png", "webp", "mp4")
 IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
@@ -1235,6 +1245,129 @@ def _render_model_info_page(bundle: dict[str, Any]) -> None:
         st.json(bundle.get("hashes"))
 
 
+def _render_software_updates_section() -> None:
+    """Manual-only Software Updates panel inside About page (zero auto-network calls)."""
+    import webbrowser
+
+    cfg = get_update_config()
+    prefs_path = resolve_update_prefs_path(_data_root())
+    prefs = load_update_preferences(prefs_path)
+
+    st.markdown("##### Software Updates")
+    last_checked = prefs.get("last_successful_check_utc") or "Never"
+    c1, c2, c3, c4 = st.columns(4)
+    for col, lbl, val in (
+        (c1, "Product", PRODUCT_NAME),
+        (c2, "Installed Version", PRODUCT_VERSION),
+        (c3, "Release Channel", str(prefs.get("channel", cfg.channel)).title()),
+        (c4, "Update Mode", "Manual"),
+    ):
+        col.markdown(
+            f'<div class="fx-kpi"><div class="fx-kpi-label">{html.escape(lbl)}</div>'
+            f'<div class="fx-kpi-val">{html.escape(val)}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.caption(
+        f"Last successful check: **{html.escape(str(last_checked))}**  \n"
+        "Update checks contact the official release service only when requested. "
+        "Your media and forensic results remain on this device."
+    )
+
+    last_click = float(st.session_state.get("update_last_click_ts", 0.0))
+    if st.button("Check for Updates", key="btn_check_updates", type="secondary"):
+        now_ts = time.monotonic()
+        if (now_ts - last_click) >= 1.5 and not st.session_state.get("update_check_in_progress", False):
+            st.session_state["update_check_in_progress"] = True
+            st.session_state["update_last_click_ts"] = now_ts
+            try:
+                with st.spinner("Checking for updates..."):
+                    res = check_for_updates(cfg, prefs_path=prefs_path)
+                st.session_state["update_check_result"] = res
+            except Exception:
+                st.session_state["update_check_result"] = UpdateCheckResult(
+                    status="service_unavailable",
+                    message="Unable to check for updates. Your offline forensic tools remain available.",
+                    installed_version=PRODUCT_VERSION,
+                )
+            finally:
+                st.session_state["update_check_in_progress"] = False
+            prefs = load_update_preferences(prefs_path)
+
+    res: UpdateCheckResult | None = st.session_state.get("update_check_result")
+    if res is None:
+        if not cfg.is_configured():
+            st.info("Update service is not configured yet. Your application remains available offline.")
+        else:
+            st.caption("Status: Never checked in this session.")
+        return
+
+    if res.status == "not_configured":
+        st.info("Update service is not configured yet. Your application remains available offline.")
+    elif res.status == "up_to_date":
+        st.success(html.escape(res.message))
+    elif res.status == "not_publicly_approved":
+        st.warning(html.escape(res.message))
+    elif res.status == "update_available" and res.manifest is not None:
+        avail = res.available_version or res.manifest.get("version", "")
+        if prefs.get("dismissed_version") == avail:
+            st.info(f"Update {html.escape(str(avail))} was dismissed locally (Remind Me Later).")
+            return
+
+        rel_date = html.escape(str(res.manifest.get("release_date") or "Unknown"))
+        size_mb = float(res.manifest.get("installer_size_bytes", 0)) / (1024**2)
+        sha_txt = html.escape(str(res.manifest.get("sha256", "")))
+        changes_html = "".join(
+            f"<li>{html.escape(str(item))}</li>" for item in (res.manifest.get("changes") or [])
+        )
+        st.markdown(
+            f"""
+            <div class="fx-card" style="border-left:4px solid #f0f6fc;">
+                <div style="font-size:1rem;font-weight:700;color:#f0f6fc;">
+                    A new version of {html.escape(PRODUCT_NAME)} is available.
+                </div>
+                <div style="font-size:0.84rem;color:#c9d1d9;margin-top:0.35rem;">
+                    Installed: <strong>{html.escape(res.installed_version)}</strong> &nbsp;·&nbsp;
+                    Available: <strong>{html.escape(str(avail))}</strong> &nbsp;·&nbsp;
+                    Released: {rel_date} &nbsp;·&nbsp;
+                    Size: {size_mb:.2f} MiB
+                </div>
+                <div style="font-size:0.74rem;color:#8b949e;margin-top:0.35rem;word-break:break-all;">
+                    SHA-256: <code>{sha_txt}</code>
+                </div>
+                {f'<ul style="font-size:0.82rem;color:#c9d1d9;margin:0.45rem 0 0 1.2rem;">{changes_html}</ul>' if changes_html else ''}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        b1, b2, b3 = st.columns(3)
+        notes_url = res.manifest.get("release_notes_url")
+        if notes_url and b1.button("View Release Notes", key="btn_upd_notes", width="stretch"):
+            try:
+                safe = validate_https_url(notes_url, allowed_hosts=cfg.trusted_download_hosts)
+                webbrowser.open(safe, new=1)
+            except Exception:
+                st.warning("Release notes URL was rejected by the trusted host allowlist.")
+
+        dl_url = res.manifest.get("download_url")
+        if res.manifest.get("public_distribution_approved") is True and dl_url and res.download_allowed:
+            if b2.button("Download Update", key="btn_upd_dl", type="primary", width="stretch"):
+                try:
+                    safe = validate_https_url(dl_url, allowed_hosts=cfg.trusted_download_hosts)
+                    webbrowser.open(safe, new=1)
+                except Exception:
+                    st.warning("Download URL was rejected by the trusted host allowlist.")
+        if b3.button("Remind Me Later", key="btn_upd_dismiss", width="stretch"):
+            record_dismissed_version(str(avail), prefs_path)
+            st.rerun()
+    elif res.status in ("offline", "timeout", "service_unavailable"):
+        st.warning(html.escape(res.message))
+    elif res.status in ("invalid_response", "signature_failed", "unsupported_platform"):
+        st.error(html.escape(res.message))
+    else:
+        st.info(html.escape(res.message))
+
+
 def _render_about_page() -> None:
     st.markdown("#### About & Limitations")
     st.markdown(
@@ -1269,6 +1402,8 @@ def _render_about_page() -> None:
         - Target laptop latency certification remains pending (`production_approved=False`).
         """
     )
+    st.divider()
+    _render_software_updates_section()
     st.markdown(f'<div class="fx-disclaimer"><strong>Disclaimer:</strong> {html.escape(DISCLAIMER)}</div>', unsafe_allow_html=True)
 
 

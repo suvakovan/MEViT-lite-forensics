@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "product": "ConvFormer-Nano",
+  "version": "1.0.0",
+  "platform": "windows-x64",
+  "channel": "stable",
+  "release_status": "release_candidate",
+  "release_date": null,
+  "installer_filename": "ConvFormer-Nano-Setup-v1.0.0-x64.exe",
+  "installer_size_bytes": 362379087,
+  "sha256": "5ad166faf622ea2cb8c6830132d7325f7ddf4ceee1ed4d2a322a6f2c5a1c21c9",
+  "download_url": null,
+  "release_notes_url": null,
+  "documentation_url": "https://cnf-docs.convformer.workers.dev/",
+  "public_distribution_approved": false,
+  "minimum_supported_version": null,
+  "changes": [],
+  "issued_at": null,
+  "expires_at": null
+}

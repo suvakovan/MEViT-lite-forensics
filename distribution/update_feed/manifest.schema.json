@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConvFormer-Nano Update Manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "product",
+    "version",
+    "platform",
+    "channel",
+    "release_status",
+    "installer_filename",
+    "installer_size_bytes",
+    "sha256",
+    "public_distribution_approved"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "product": { "const": "ConvFormer-Nano" },
+    "version": { "type": "string" },
+    "platform": { "const": "windows-x64" },
+    "channel": { "enum": ["stable", "beta", "rc"] },
+    "release_status": { "enum": ["release_candidate", "stable", "deprecated"] },
+    "release_date": { "type": ["string", "null"] },
+    "installer_filename": { "type": "string" },
+    "installer_size_bytes": { "type": "integer", "minimum": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "download_url": { "type": ["string", "null"] },
+    "release_notes_url": { "type": ["string", "null"] },
+    "documentation_url": { "type": ["string", "null"] },
+    "public_distribution_approved": { "type": "boolean" },
+    "minimum_supported_version": { "type": ["string", "null"] },
+    "changes": { "type": "array", "items": { "type": "string" } },
+    "issued_at": { "type": ["string", "null"] },
+    "expires_at": { "type": ["string", "null"] }
+  }
+}
