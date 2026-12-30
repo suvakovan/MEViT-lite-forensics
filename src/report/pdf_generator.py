@@ -185,7 +185,7 @@ def generate_forensic_pdf(
     margin = 34.0
     content_w = page_w - 2 * margin
     page = Canvas(buf, pagesize=A4)
-    page.setTitle("MEViT AI Face Forensics — Verification Report")
+    page.setTitle("ConvFormer-Nano v1.0 — Offline AI Face Forensics Report")
 
     ts_str = timestamp_ist or datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
     accent = _tone_color(pres["display_tone"])
@@ -196,19 +196,19 @@ def generate_forensic_pdf(
     page.setFillColor(TEAL)
     page.rect(0, page_h - 70, page_w, 4, stroke=0, fill=1)
     page.setFillColor(colors.white)
-    page.setFont("Helvetica-Bold", 15.5)
-    page.drawString(margin, page_h - 30, "MEViT  |  AI Face Forensics Report")
-    page.setFont("Helvetica", 8.2)
+    page.setFont("Helvetica-Bold", 15.0)
+    page.drawString(margin, page_h - 29, "ConvFormer-Nano  |  Offline AI Face Forensics Report")
+    page.setFont("Helvetica", 7.8)
     page.setFillColor(colors.HexColor("#CBD5E1"))
     page.drawString(
         margin,
-        page_h - 48,
-        f"Generated: {_clean_text(ts_str, 50)}   |   100% Offline CPU (ONNX Runtime INT8)",
+        page_h - 46,
+        f"Powered by QuantaConvViT (Compact MEViT-B4 + SRM)  |  {_clean_text(ts_str, 40)}",
     )
     if academic_demo:
         page.setFont("Helvetica-Bold", 7.3)
         page.setFillColor(colors.HexColor("#FEF3C7"))
-        page.drawRightString(page_w - margin, page_h - 48, "ACADEMIC DEMONSTRATION MODE")
+        page.drawRightString(page_w - margin, page_h - 46, "ACADEMIC DEMONSTRATION MODE")
 
     y = page_h - 86
 

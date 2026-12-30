@@ -1,0 +1,23 @@
+# ConvFormer-Nano Desktop Runtime (Windows x64 / Python 3.12)
+# Torch-free, CUDA-free, offline-first PyWebView + Edge WebView2 + Streamlit CPU runtime.
+# Keep completely separate from requirements_train.txt and %LOCALAPPDATA%\MEViT-Phase9-CPU.
+# Do NOT install torch, torchvision, timm, tensorflow, albumentations, transformers, or onnxruntime-gpu.
+
+# Tested Phase 9A/10/10B core versions
+streamlit==1.60.0
+starlette==1.3.1
+protobuf==4.25.9
+mediapipe==0.10.21
+onnxruntime==1.21.1
+numpy==1.26.4
+opencv-contrib-python==4.11.0.86
+
+# Supporting offline media, reporting & integrity libraries
+reportlab>=4.2,<5
+pillow>=11,<13
+av>=14,<17
+exifread>=3,<4
+pytest>=8,<10
+
+# Desktop shell (Microsoft Edge WebView2 via pythonnet/WebView2)
+pywebview>=5.4,<7

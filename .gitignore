@@ -45,6 +45,12 @@ benchmark_outputs/
 release_outputs/
 dist/
 wheelhouse/
+build/
+desktop_build/
+logs/
+*.exe
+*.msi
+*.spec
 MEViT_Phase8_Deployment.zip
 MEViT_Phase8_Research_Reports.zip
 /ffpp/

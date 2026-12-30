@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 from io import BytesIO
+import os
 from pathlib import Path
 import sys
 import time
@@ -22,6 +23,32 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+DESKTOP_CHROME_CSS = """
+<style>
+[data-testid="stAppDeployButton"],
+[data-testid="stToolbarActions"],
+[data-testid="stStatusWidget"],
+#MainMenu,
+footer {
+    display: none !important;
+    visibility: hidden !important;
+}
+</style>
+"""
+
+
+def _is_desktop_mode() -> bool:
+    return os.environ.get("CONVFORMER_DESKTOP_MODE") == "1"
+
+
+def _data_root() -> Path:
+    """Return writable user data directory in desktop mode; ROOT otherwise."""
+    if _is_desktop_mode():
+        override = os.environ.get("CONVFORMER_DATA_DIR", "").strip()
+        if override:
+            return Path(override).expanduser().resolve()
+    return ROOT
 
 from src.data.face_crop import FaceCropper
 from src.data.media import MAX_IMAGE_PIXELS, MAX_UPLOAD_BYTES, sample_video_bytes
@@ -468,8 +495,8 @@ def _render_topbar(bundle: dict[str, Any]) -> None:
         f"""
         <div class="fx-topbar">
             <div>
-                <h1 class="fx-title">MEViT AI Face Forensics</h1>
-                <p class="fx-subtitle">Offline Deepfake &amp; AI-Generated Face Analysis</p>
+                <h1 class="fx-title">ConvFormer-Nano</h1>
+                <p class="fx-subtitle">Offline Deepfake &amp; AI-Generated Face Analysis &middot; Powered by QuantaConvViT</p>
             </div>
             <div>{chip_html}</div>
         </div>
@@ -536,7 +563,7 @@ def _run_analysis(
 
     if not valid_crops:
         t_db = time.perf_counter()
-        row_id = save_maps(filename, sha256_hex, "NO_FACE", None, None, None, root=ROOT)
+        row_id = save_maps(filename, sha256_hex, "NO_FACE", None, None, None, root=_data_root())
         timings["sqlite_ms"] = (time.perf_counter() - t_db) * 1000.0
         total_ms = (time.perf_counter() - t_total_start) * 1000.0
         timings["total_ms"] = total_ms
@@ -640,7 +667,7 @@ def _run_analysis(
         float(pred["fake_probability"]),
         act_png,
         ela_png,
-        root=ROOT,
+        root=_data_root(),
         filename_suffix="_activation",
     )
     timings["sqlite_ms"] = (time.perf_counter() - t0) * 1000.0
@@ -716,7 +743,7 @@ def _generate_pdf_for_scan(scan: dict[str, Any], bundle: dict[str, Any]) -> None
         detail=detail_text,
         academic_demo=bool(bundle.get("academic_demo_mode", True)),
     )
-    saved_rel = save_pdf(scan["row_id"], pdf_bytes, root=ROOT, preferred_filename=pdf_name)
+    saved_rel = save_pdf(scan["row_id"], pdf_bytes, root=_data_root(), preferred_filename=pdf_name)
     scan["pdf_bytes"] = pdf_bytes
     scan["pdf_saved_path"] = str(saved_rel)
     scan["pdf_filename"] = Path(saved_rel).name
@@ -990,7 +1017,7 @@ def _render_analyze_page(
                 return
 
     sha256_hex = compute_sha256_bytes(raw_bytes)
-    prior_scans = find_by_sha256(sha256_hex, db_path=ROOT / "data/local_outputs.db")
+    prior_scans = find_by_sha256(sha256_hex, db_path=_data_root() / "data/local_outputs.db")
 
     with i_col:
         safe_fn = html.escape(uploaded.name)
@@ -1057,7 +1084,7 @@ def _render_history_page() -> None:
         "Stored strictly in single table `saved_outputs` inside `data/local_outputs.db`. "
         "Historical rows do not store the active decision threshold, so thresholds are never inferred retroactively."
     )
-    rows = list_recent_outputs(limit=50, db_path=ROOT / "data/local_outputs.db")
+    rows = list_recent_outputs(limit=50, db_path=_data_root() / "data/local_outputs.db")
     if not rows:
         st.info("No scans recorded yet.")
         return
@@ -1084,8 +1111,8 @@ def _render_history_page() -> None:
     if selected:
         st.markdown(f'<div class="fx-sha-box">{html.escape(selected["sha256"])}</div>', unsafe_allow_html=True)
         c1, c2 = st.columns(2)
-        g_path = (ROOT / selected["gradcam_path"]) if selected["gradcam_path"] else None
-        e_path = (ROOT / selected["ela_path"]) if selected["ela_path"] else None
+        g_path = (_data_root() / selected["gradcam_path"]) if selected["gradcam_path"] else None
+        e_path = (_data_root() / selected["ela_path"]) if selected["ela_path"] else None
         if g_path and g_path.is_file():
             _render_evidence_panel(
                 c1,
@@ -1109,7 +1136,7 @@ def _render_history_page() -> None:
         else:
             c2.caption("No ELA map stored for this record.")
         if selected["pdf_path"]:
-            p_path = ROOT / selected["pdf_path"]
+            p_path = _data_root() / selected["pdf_path"]
             if p_path.is_file():
                 st.download_button(
                     f"Download PDF ({p_path.name})",
@@ -1171,8 +1198,11 @@ def _render_about_page() -> None:
     st.markdown("#### About & Limitations")
     st.markdown(
         """
-        **MEViT AI Face Forensics** is a fully offline academic deepfake and AI-generated face
-        analysis aid running on CPU-only ONNX Runtime without PyTorch, CUDA, or cloud APIs.
+        **ConvFormer-Nano v1.0** (*Powered by QuantaConvViT · Based on Compact MEViT-B4 + SRM*) is a
+        fully offline academic deepfake and AI-generated face analysis aid running on CPU-only ONNX
+        Runtime without PyTorch, CUDA, or cloud APIs.
+
+        *"Attention Alone Is Not Enough." — Convolution Sees. Attention Connects. Residuals Reveal.*
 
         ##### Explainability Honesty
         - The default offline Torch-free build shows a **Spatial Activation Heatmap** (ReLU-mean
@@ -1203,12 +1233,14 @@ def _render_about_page() -> None:
 
 def main() -> None:
     st.set_page_config(
-        page_title="MEViT AI Face Forensics",
+        page_title="ConvFormer-Nano — Offline AI Face Forensics",
         layout="wide",
         initial_sidebar_state="expanded",
     )
     st.markdown(DASHBOARD_CSS, unsafe_allow_html=True)
-    init_local_storage(ROOT)
+    if _is_desktop_mode():
+        st.markdown(DESKTOP_CHROME_CSS, unsafe_allow_html=True)
+    init_local_storage(_data_root())
 
     bundle = _load_bundle_status()
 
@@ -1230,8 +1262,8 @@ def main() -> None:
         st.markdown(
             f"""
             <div class="sb-brand">
-                <div class="sb-brand-title">{SHIELD_SVG}MEViT</div>
-                <div class="sb-brand-sub">AI Face Forensics</div>
+                <div class="sb-brand-title">{SHIELD_SVG}ConvFormer-Nano</div>
+                <div class="sb-brand-sub">v1.0 &middot; Powered by QuantaConvViT</div>
                 <div class="sb-pills">
                     {m_pill}
                     <span class="sb-pill sb-pill-teal">Offline CPU</span>
