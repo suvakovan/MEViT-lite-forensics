@@ -1,4 +1,4 @@
-"""Pytest session configuration for clean Windows teardown.
+"""Pytest session configuration for clean Windows teardown and marker registration.
 
 pyreadline3 5.0.5 (pulled in by humanfriendly inside research/dev virtual environments
 and triggered by pytest's capture `_readline_workaround()`) unconditionally calls
@@ -41,3 +41,8 @@ def _install_pyreadline3_cleanup_guard() -> None:
 
 
 _install_pyreadline3_cleanup_guard()
+
+
+def pytest_configure(config) -> None:
+    config.addinivalue_line("markers", "post_build: tests verifying built Phase 11B/11C distribution artifacts")
+    config.addinivalue_line("markers", "real_install: isolated disposable Windows install/uninstall smoke tests (Phase 11D)")

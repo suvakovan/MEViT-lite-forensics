@@ -1,0 +1,39 @@
+CONVFORMER-NANO v1.0.0 - ACADEMIC AND PRIVACY NOTICE
+Powered by QuantaConvViT (Based on Compact MEViT-B4 + SRM)
+
+Please read this informational notice before installing ConvFormer-Nano.
+This is NOT a software license agreement or commercial warranty.
+
+1. ACADEMIC DEMONSTRATION STATUS
+   ConvFormer-Nano is an academic capstone demonstration for offline deepfake
+   and AI-generated face analysis. It is NOT independently certified for legal,
+   evidentiary, law-enforcement, or production forensic use.
+
+2. PROBABILISTIC LIMITATIONS
+   Automated predictions are uncalibrated sigmoid model scores and may produce
+   both false positives (flagging authentic faces) and false negatives (missing
+   manipulated or AI-generated faces). Results never guarantee authenticity or
+   prove manipulation. Human verification alongside source provenance and
+   independent forensic evidence is strongly recommended.
+
+3. AUTHORIZED MEDIA ONLY
+   Analyze only images and videos that you own or are explicitly authorized to
+   examine.
+
+4. LOCAL OFFLINE PROCESSING & PRIVACY
+   - All inference runs locally on your CPU using ONNX Runtime (INT8).
+   - No cloud inference, no uploads, no telemetry, and no automatic updates.
+   - No background Windows services, scheduled tasks, or PATH changes.
+   - Local scan history, settings, logs, heatmaps, ELA images, and exported PDF
+     reports are stored under %LOCALAPPDATA%\ConvFormer-Nano\ and remain on
+     your computer until you choose to remove them.
+
+5. UNINSTALL & DATA PRESERVATION
+   By default, uninstalling removes only application files owned by
+   ConvFormer-Nano and preserves your local scan history and exported reports.
+   Removing user data requires explicit opt-in during interactive uninstall.
+
+6. RUNTIME PREREQUISITE
+   Microsoft Edge WebView2 Runtime is used for the embedded desktop window. If
+   WebView2 is unavailable, ConvFormer-Nano automatically opens its localhost
+   interface (127.0.0.1) in your default browser without downloading anything.
