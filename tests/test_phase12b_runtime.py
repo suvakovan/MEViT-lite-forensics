@@ -169,10 +169,11 @@ def test_engine_init_api_compat_and_cleanup(monkeypatch, tmp_path):
 
 
 def test_predict_video_crops_remains_sequential():
-    # Phase 12B explicitly forbids single-call video batching (predict_batch_crops).
-    assert not hasattr(inf.ONNXDeepfakeEngine, "predict_batch_crops")
+    # Phase 12C introduced the experimental predict_batch_crops() method separately,
+    # while predict_video_crops() MUST remain sequential and must not delegate to it.
     src = inspect.getsource(inf.ONNXDeepfakeEngine.predict_video_crops)
     assert "for crop in crops:" in src
+    assert "predict_batch_crops" not in src
 
 
 # ---------------------------------------------------------------------------

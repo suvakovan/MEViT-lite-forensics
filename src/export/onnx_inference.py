@@ -891,3 +891,108 @@ class ONNXDeepfakeEngine:
             "tta_enabled": tta_flag,
             "model_version": self.model_version,
         }
+
+    def predict_batch_crops(
+        self,
+        crops_rgb_224: Sequence[np.ndarray],
+        use_tta: bool = False,
+        threshold: float | None = None,
+    ) -> dict[str, Any]:
+        """Experimental single-call batched video crop inference (1 to 8 RGB uint8 crops).
+
+        Executes exactly ONE ``session.run()`` per invocation:
+        - Without Flip-TTA: contiguous float32 ``[N, 3, 224, 224]``
+        - With Flip-TTA: contiguous float32 ``[2*N, 3, 224, 224]`` ordered as
+          ``[f0_orig, f0_flip, f1_orig, f1_flip, ...]``
+
+        Uses the calibrated VIDEO threshold even when ``N == 1``, computes per-frame
+        probabilities via ``stable_sigmoid`` BEFORE averaging TTA partners, selects
+        ``representative_index = argmax(frame_probabilities)`` (first match on ties),
+        and preserves exact paired feature-map ordering without unflipping.
+        """
+        t_start_ns = time.perf_counter_ns()
+        if self.session is None:
+            raise RuntimeError("ONNXDeepfakeEngine session has been closed")
+        if not isinstance(use_tta, (bool, np.bool_)):
+            raise ValueError("use_tta must be a boolean")
+        tta_flag = bool(use_tta)
+        thr = self._resolve_threshold(use_tta=tta_flag, kind="video", explicit=threshold)
+
+        if isinstance(crops_rgb_224, (str, bytes, bytearray, np.ndarray)):
+            raise ValueError("crops_rgb_224 must be a sequence of 1 to 8 (224, 224, 3) uint8 numpy arrays")
+        try:
+            crops = list(crops_rgb_224)
+        except TypeError as exc:
+            raise ValueError("crops_rgb_224 must be a sequence of 1 to 8 RGB uint8 numpy arrays") from exc
+
+        n_frames = len(crops)
+        if n_frames < 1 or n_frames > 8:
+            raise ValueError(f"predict_batch_crops accepts 1 to 8 crops, got {n_frames}")
+
+        for idx, crop in enumerate(crops):
+            if not isinstance(crop, np.ndarray):
+                raise ValueError(f"Crop {idx} must be a numpy.ndarray, got {type(crop).__name__}")
+            if crop.dtype != np.uint8:
+                raise ValueError(f"Crop {idx} must have dtype uint8, got {crop.dtype}")
+            if crop.shape != (224, 224, 3):
+                raise ValueError(f"Crop {idx} must have shape (224, 224, 3), got {crop.shape}")
+
+        # Vectorized contiguous float32 batch matching preprocess_for_onnx ([0, 1], no ImageNet norm)
+        stacked = np.stack(crops, axis=0)  # [N, 224, 224, 3] uint8
+        chw = np.transpose(stacked, (0, 3, 1, 2)).astype(np.float32) / np.float32(255)
+        if not tta_flag:
+            batch = np.ascontiguousarray(chw, dtype=np.float32)
+        else:
+            batch = np.empty((n_frames * 2, 3, 224, 224), dtype=np.float32)
+            batch[0::2] = chw
+            batch[1::2] = chw[:, :, :, ::-1]
+        preprocess_ms = (time.perf_counter_ns() - t_start_ns) / 1_000_000.0
+
+        logits, fmaps, onnx_latency_ms = self._run_batch(batch)
+
+        t_agg_ns = time.perf_counter_ns()
+        probs = stable_sigmoid(logits[:, 0])
+        if not np.isfinite(probs).all():
+            raise ValueError("Nonfinite probability encountered in predict_batch_crops")
+        if tta_flag:
+            frame_probs = [float((probs[2 * i] + probs[2 * i + 1]) / 2.0) for i in range(n_frames)]
+        else:
+            frame_probs = [float(probs[i]) for i in range(n_frames)]
+
+        mean_prob = float(np.mean(frame_probs))
+        if not math.isfinite(mean_prob):
+            raise ValueError("Nonfinite aggregated video probability in predict_batch_crops")
+
+        # Python max() preserves the first index on ties.
+        rep_idx = max(range(n_frames), key=lambda i: frame_probs[i])
+        verdict = "FAKE" if mean_prob >= thr else "REAL"
+
+        if tta_flag:
+            rep_fmaps = np.ascontiguousarray(fmaps[2 * rep_idx : 2 * rep_idx + 2])
+        else:
+            rep_fmaps = np.ascontiguousarray(fmaps[rep_idx : rep_idx + 1])
+        aggregation_ms = (time.perf_counter_ns() - t_agg_ns) / 1_000_000.0
+        runtime_ms = (time.perf_counter_ns() - t_start_ns) / 1_000_000.0
+
+        return {
+            "status": "ok",
+            "verdict": verdict,
+            "fake_probability": mean_prob,
+            "threshold_used": thr,
+            "frame_probabilities": frame_probs,
+            "frame_count": n_frames,
+            "representative_index": rep_idx,
+            "evidence_selection_mode": "highest_prob",
+            "evidence_fake_probability": float(frame_probs[rep_idx]),
+            "feat_map": rep_fmaps[:1],
+            "feature_maps": rep_fmaps,
+            "logits": np.ascontiguousarray(logits),
+            "latency_ms": float(onnx_latency_ms),
+            "runtime_ms": float(runtime_ms),
+            "preprocess_ms": float(preprocess_ms),
+            "aggregation_ms": float(aggregation_ms),
+            "tensor_batch_size": int(batch.shape[0]),
+            "session_calls": 1,
+            "tta_enabled": tta_flag,
+            "model_version": self.model_version,
+        }
