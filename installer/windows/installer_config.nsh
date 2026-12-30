@@ -5,15 +5,21 @@
 !define INSTALLER_CONFIG_NSH
 
 !define PRODUCT_NAME "ConvFormer-Nano"
+!ifndef PRODUCT_VERSION
 !define PRODUCT_VERSION "1.0.0"
+!endif
+!ifndef PRODUCT_FILE_VERSION
 !define PRODUCT_FILE_VERSION "1.0.0.0"
+!endif
 !define ARCH_BRAND "QuantaConvViT"
 !define PRODUCT_DESCRIPTION "Offline Deepfake and AI-Generated Face Detection"
 !define PRODUCT_TAGLINE "Attention Alone Is Not Enough."
 !define MAIN_EXE_NAME "ConvFormer-Nano.exe"
 !define UNINSTALL_EXE_NAME "Uninstall.exe"
 
+!ifndef INSTALLER_OUT_NAME
 !define INSTALLER_OUT_NAME "ConvFormer-Nano-Setup-v1.0.0-x64.exe"
+!endif
 !define DEFAULT_INSTALL_DIR "$LOCALAPPDATA\Programs\ConvFormer-Nano"
 !define USER_DATA_DIR "$LOCALAPPDATA\ConvFormer-Nano"
 !define START_MENU_FOLDER "ConvFormer-Nano"

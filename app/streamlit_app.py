@@ -466,6 +466,28 @@ def _active_thresholds_from_bundle(bundle: dict[str, Any], use_tta: bool) -> tup
     return block.get("image"), block.get("video")
 
 
+VIDEO_DETECTION_MODES = (
+    ("fast", "Fast Detection (Single-pass)"),
+    ("balanced", "Balanced Detection (Default, Flip-TTA)"),
+    ("conservative", "Conservative Detection (Low-FPR, Flip-TTA)"),
+)
+
+
+def _resolve_video_detection_config(
+    bundle: dict[str, Any],
+    video_mode: str,
+) -> tuple[bool, float | None, str]:
+    """Map user-selected video operating mode strictly to frozen bundle metadata thresholds."""
+    thrs = bundle.get("calibrated_thresholds") or {}
+    sp = thrs.get("single_pass") or {}
+    tta = thrs.get("flip_tta") or {}
+    if video_mode == "fast":
+        return False, sp.get("video"), "Fast Detection (Single-pass)"
+    if video_mode == "conservative":
+        return True, tta.get("low_fpr_video"), "Conservative Detection (Low-FPR Flip-TTA)"
+    return True, tta.get("video"), "Balanced Detection (Flip-TTA)"
+
+
 # ---------------------------------------------------------------------------
 # Reliable offline visual rendering helpers
 # ---------------------------------------------------------------------------
@@ -628,6 +650,7 @@ def _run_analysis(
     sha256_ms: float = 0.0,
     metadata_inspect_ms: float = 0.0,
     effective_threads: int | None = None,
+    video_mode: str = "balanced",
 ) -> dict[str, Any]:
     t_total_start_ns = time.perf_counter_ns()
     is_video = ext == "mp4"
@@ -720,6 +743,11 @@ def _run_analysis(
         _, resolved_rt = _active_runtime_resolution()
         effective_threads = int(resolved_rt["effective_threads"])
 
+    if is_video:
+        vid_tta_flag, vid_thr_override, vid_mode_label = _resolve_video_detection_config(bundle, video_mode)
+    else:
+        vid_tta_flag, vid_thr_override, vid_mode_label = bool(use_tta), None, "Single-Image"
+
     engine_mgr = _get_engine_manager()
     with engine_mgr.acquire(
         model_path=bundle["model_path"],
@@ -732,7 +760,8 @@ def _run_analysis(
         if is_video:
             pred = engine.predict_video_crops(
                 [c["crop_rgb"] for c in valid_crops],
-                use_tta=use_tta,
+                use_tta=vid_tta_flag,
+                threshold=vid_thr_override,
                 evidence_frame="highest_prob",
             )
             t_post_ns = time.perf_counter_ns()
@@ -817,6 +846,7 @@ def _run_analysis(
         "review_band": review_band,
         "model_version": pred["model_version"],
         "tta_enabled": bool(pred["tta_enabled"]),
+        "video_detection_mode": vid_mode_label if is_video else None,
         "media_type": "MP4 Video" if is_video else f"{ext.upper()} Image",
         "is_video": is_video,
         "frames_sampled": frames_sampled,
@@ -848,6 +878,8 @@ def _generate_pdf_for_scan(scan: dict[str, Any], bundle: dict[str, Any]) -> None
     if scan["is_video"] and scan["evidence_frame"]:
         ev = scan["evidence_frame"]
         ts_lbl = f"{ev['timestamp_sec']:.2f}s" if ev["timestamp_sec"] is not None else "unknown"
+        if scan.get("video_detection_mode"):
+            detail_text += f" | Mode: {scan['video_detection_mode']}"
         detail_text += f" | Evidence frame #{ev['frame_index']} ({ts_lbl}, score {ev['manipulation_score'] * 100.0:.2f}%)"
 
     pdf_name = f"MEViT_Report_Scan_{int(scan['row_id']):03d}.pdf"
@@ -1111,6 +1143,7 @@ def _render_analyze_page(
     use_tta: bool,
     detector_backend: str,
     review_band: float,
+    video_mode: str = "balanced",
 ) -> None:
     _render_bundle_notice(bundle)
 
@@ -1221,6 +1254,7 @@ def _render_analyze_page(
                 sha256_ms=sha256_ms,
                 metadata_inspect_ms=metadata_inspect_ms,
                 effective_threads=int(resolved_rt["effective_threads"]),
+                video_mode=video_mode,
             )
             st.session_state["current_scan"] = scan
             st.rerun()
@@ -1568,8 +1602,8 @@ def _render_cpu_performance_section(bundle: dict[str, Any] | None = None) -> Non
 def _render_about_page(bundle: dict[str, Any] | None = None) -> None:
     st.markdown("#### About & Limitations")
     st.markdown(
-        """
-        **ConvFormer-Nano v1.0** (*Powered by QuantaConvViT · Based on Compact MEViT-B4 + SRM*) is a
+        f"""
+        **{PRODUCT_NAME} v{PRODUCT_VERSION}** (*Powered by QuantaConvViT · Based on Compact MEViT-B4 + SRM*) is a
         fully offline academic deepfake and AI-generated face analysis aid running on CPU-only ONNX
         Runtime without PyTorch, CUDA, or cloud APIs.
 
@@ -1638,7 +1672,7 @@ def main() -> None:
             f"""
             <div class="sb-brand">
                 <div class="sb-brand-title">{_brand_logo_html()}<span>ConvFormer-Nano</span></div>
-                <div class="sb-brand-sub">v1.0 &middot; Powered by QuantaConvViT</div>
+                <div class="sb-brand-sub">v{html.escape(PRODUCT_VERSION)} &middot; Powered by QuantaConvViT</div>
                 <div class="sb-pills">
                     {m_pill}
                     <span class="sb-pill sb-pill-teal">Offline CPU</span>
@@ -1659,10 +1693,21 @@ def main() -> None:
         default_tta = bool((bundle.get("calibrated_thresholds") or {}).get("tta_enabled", True))
         with st.expander("Advanced Settings", expanded=False):
             use_tta = st.toggle(
-                "Horizontal-Flip TTA",
+                "Horizontal-Flip TTA (Images)",
                 value=default_tta,
-                help="Averages sigmoid scores across original and horizontally flipped face crops.",
+                help="Averages sigmoid scores across original and horizontally flipped face crops for images.",
             )
+            vid_mode_keys = [k for k, _ in VIDEO_DETECTION_MODES]
+            vid_mode_labels = dict(VIDEO_DETECTION_MODES)
+            video_mode = st.selectbox(
+                "Video Detection Mode",
+                options=vid_mode_keys,
+                index=1,
+                format_func=lambda k: vid_mode_labels[k],
+                help="Fast uses single-pass (0.48), Balanced uses Flip-TTA (0.58), Conservative uses low-FPR Flip-TTA (0.79).",
+            )
+            if video_mode == "conservative":
+                st.caption("Warning: Reducing false positives can increase missed manipulations (especially on heavily compressed video).")
             detector_backend = st.selectbox(
                 "Face Detector Backend",
                 options=["auto", "haar", "mediapipe"],
@@ -1679,7 +1724,8 @@ def main() -> None:
                 help="Presentation-only near-threshold amber band. Does not alter binary verdicts.",
             )
 
-        img_thr, vid_thr = _active_thresholds_from_bundle(bundle, use_tta)
+        img_thr, _ = _active_thresholds_from_bundle(bundle, use_tta)
+        _, vid_thr, _ = _resolve_video_detection_config(bundle, video_mode)
         if bundle["ready"]:
             st.caption(
                 f"Active thresholds — Image: **{img_thr * 100.0:.2f}%** · Video: **{vid_thr * 100.0:.2f}%**"
@@ -1695,7 +1741,13 @@ def main() -> None:
     _render_topbar(bundle)
 
     if section == "Analyze Media":
-        _render_analyze_page(bundle, use_tta=use_tta, detector_backend=detector_backend, review_band=review_band)
+        _render_analyze_page(
+            bundle,
+            use_tta=use_tta,
+            detector_backend=detector_backend,
+            review_band=review_band,
+            video_mode=video_mode,
+        )
     elif section == "Scan History":
         _render_history_page()
     elif section == "Model Information":

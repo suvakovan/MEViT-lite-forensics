@@ -47,6 +47,8 @@ APP_DATA_FILES = [
     (str(REPO_ROOT / "src" / "export" / "onnx_inference.py"), "src/export"),
     (str(REPO_ROOT / "src" / "report" / "__init__.py"), "src/report"),
     (str(REPO_ROOT / "src" / "report" / "pdf_generator.py"), "src/report"),
+    (str(REPO_ROOT / "src" / "runtime" / "__init__.py"), "src/runtime"),
+    (str(REPO_ROOT / "src" / "runtime" / "cpu_profiles.py"), "src/runtime"),
     (str(REPO_ROOT / "src" / "updates" / "__init__.py"), "src/updates"),
     (str(REPO_ROOT / "src" / "updates" / "config.py"), "src/updates"),
     (str(REPO_ROOT / "src" / "updates" / "version_manager.py"), "src/updates"),
@@ -130,6 +132,8 @@ hiddenimports = [
     "src.explain.verdict",
     "src.export.onnx_inference",
     "src.report.pdf_generator",
+    "src.runtime",
+    "src.runtime.cpu_profiles",
     "src.updates",
     "src.updates.config",
     "src.updates.version_manager",
@@ -212,6 +216,9 @@ a = Analysis(
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
+import os
+VERSION_FILE = os.environ.get("CFN_VERSION_INFO") or str(SPEC_DIR / "version_info.txt")
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -229,7 +236,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(REPO_ROOT / "desktop" / "assets" / "app.ico"),
-    version=str(SPEC_DIR / "version_info.txt"),
+    version=VERSION_FILE,
 )
 
 coll = COLLECT(

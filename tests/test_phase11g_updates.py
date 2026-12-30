@@ -92,7 +92,7 @@ def _signed_bytes(manifest: dict, priv: Ed25519PrivateKey) -> bytes:
 
 # 1–9. Version detection & comparison
 def test_01_installed_version_identification():
-    assert PRODUCT_VERSION == "1.0.0"
+    assert PRODUCT_VERSION == "1.1.0"
     assert get_default_config().installed_version == PRODUCT_VERSION
 
 
@@ -360,7 +360,7 @@ def test_35_disabled_feed_behavior(tmp_path):
 def test_36_public_approval_gating(tmp_path):
     priv, pub_b64 = _ephemeral_keypair()
     cfg = UpdateConfig(enabled=True, trusted_public_key_b64=pub_b64)
-    raw = _signed_bytes(_make_manifest(version="1.1.0", public_approved=False), priv)
+    raw = _signed_bytes(_make_manifest(version="1.2.0", public_approved=False), priv)
     res = check_for_updates(cfg, prefs_path=tmp_path / "prefs.json", fetcher=lambda c: (raw, None, None))
     assert res.status == "not_publicly_approved"
     assert res.download_allowed is False
@@ -370,7 +370,7 @@ def test_36_public_approval_gating(tmp_path):
 def test_37_to_39_update_notification_escaping_and_no_auto_exec(tmp_path):
     priv, pub_b64 = _ephemeral_keypair()
     cfg = UpdateConfig(enabled=True, trusted_public_key_b64=pub_b64)
-    raw = _signed_bytes(_make_manifest(version="1.1.0", changes=["<script>alert(1)</script> Fix"]), priv)
+    raw = _signed_bytes(_make_manifest(version="1.2.0", changes=["<script>alert(1)</script> Fix"]), priv)
     res = check_for_updates(cfg, prefs_path=tmp_path / "prefs.json", fetcher=lambda c: (raw, None, None))
     assert res.status == "update_available"
     assert res.download_allowed is True

@@ -248,7 +248,7 @@ def test_streamlit_data_root_env_separation(monkeypatch, tmp_path):
 
 # 11. Branding & window title metadata
 def test_branding_constants_and_assets():
-    assert WINDOW_TITLE == "ConvFormer-Nano v1.0"
+    assert WINDOW_TITLE == "ConvFormer-Nano v1.1.0"
     assert (REPO_ROOT / "desktop" / "assets" / "logo.svg").is_file()
     assert (REPO_ROOT / "desktop" / "assets" / "app.ico").is_file()
     assert (REPO_ROOT / "run_desktop_windows.bat").is_file()
