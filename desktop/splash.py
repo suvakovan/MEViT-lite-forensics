@@ -6,6 +6,7 @@ Displays real startup stages updated from desktop.launcher.
 
 from __future__ import annotations
 
+import base64
 import html
 from pathlib import Path
 
@@ -20,11 +21,17 @@ STARTUP_STAGES = (
 )
 
 
-def _read_logo_svg(logo_path: Path | None) -> str:
-    if logo_path is not None and logo_path.is_file():
-        svg = logo_path.read_text(encoding="utf-8", errors="ignore").strip()
-        if svg.startswith("<svg"):
-            return svg
+def _read_logo_markup(logo_path: Path | None) -> str:
+    # Prefer logo.png (custom brand icon) embedded offline as base64 data URI; fall back to logo.svg.
+    if logo_path is not None:
+        png_candidate = logo_path if logo_path.suffix.lower() == ".png" else logo_path.with_name("logo.png")
+        if png_candidate.is_file():
+            b64 = base64.b64encode(png_candidate.read_bytes()).decode("ascii")
+            return f'<img src="data:image/png;base64,{b64}" alt="{html.escape(PRODUCT_NAME)} Logo" width="96" height="96"/>'
+        if logo_path.is_file():
+            svg = logo_path.read_text(encoding="utf-8", errors="ignore").strip()
+            if svg.startswith("<svg"):
+                return svg
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="96" height="96">'
         '<rect x="6" y="6" width="116" height="116" rx="26" fill="#0B192C" stroke="#22D3EE" stroke-width="4"/>'
@@ -35,7 +42,7 @@ def _read_logo_svg(logo_path: Path | None) -> str:
 
 
 def render_splash_html(logo_path: Path | None = None, initial_stage: str = STARTUP_STAGES[0]) -> str:
-    logo_svg = _read_logo_svg(logo_path)
+    logo_html = _read_logo_markup(logo_path)
     safe_stage = html.escape(initial_stage)
     stages_html = "".join(
         f'<div class="stage" id="stage-{idx}"><span class="dot"></span>{html.escape(label)}</div>'
@@ -50,31 +57,35 @@ def render_splash_html(logo_path: Path | None = None, initial_stage: str = START
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{
     height: 100%; width: 100%;
-    background: radial-gradient(circle at 22% 18%, #162b4d 0%, #0b192c 55%, #07111f 100%);
-    color: #e2e8f0;
+    background: radial-gradient(circle at 50% 0%, #161b22 0%, #0d1117 55%, #010409 100%);
+    color: #f0f6fc;
     font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
     display: flex; align-items: center; justify-content: center;
     overflow: hidden; user-select: none;
   }}
   .card {{
-    width: 520px; padding: 40px 42px 34px 42px; border-radius: 18px;
-    background: rgba(11, 25, 44, 0.88);
-    border: 1px solid rgba(34, 211, 238, 0.25);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    width: 520px; padding: 40px 42px 34px 42px; border-radius: 16px;
+    background: #161b22;
+    border: 1px solid #30363d;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
     text-align: center;
   }}
-  .logo svg {{ width: 92px; height: 92px; display: block; margin: 0 auto 18px auto; }}
-  h1 {{ font-size: 30px; font-weight: 800; letter-spacing: 0.02em; color: #f8fafc; }}
-  .brand {{ font-size: 13px; color: #22d3ee; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; margin-top: 6px; }}
-  .tagline {{ font-size: 15px; color: #c4b5fd; font-weight: 600; margin-top: 12px; }}
-  .subtag {{ font-size: 12px; color: #94a3b8; margin-top: 4px; letter-spacing: 0.02em; }}
+  .logo svg, .logo img {{
+    width: 104px; height: 104px; display: block; margin: 0 auto 18px auto;
+    border-radius: 22px; object-fit: contain;
+    box-shadow: 0 0 0 1px #30363d, 0 10px 28px rgba(0, 0, 0, 0.55);
+  }}
+  h1 {{ font-size: 30px; font-weight: 800; letter-spacing: 0.015em; color: #f0f6fc; }}
+  .brand {{ font-size: 12px; color: #c9d1d9; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; margin-top: 6px; }}
+  .tagline {{ font-size: 15px; color: #f0f6fc; font-weight: 600; margin-top: 12px; }}
+  .subtag {{ font-size: 12px; color: #8b949e; margin-top: 4px; letter-spacing: 0.02em; }}
   .bar-track {{
-    width: 100%; height: 4px; background: rgba(148, 163, 184, 0.2);
+    width: 100%; height: 3px; background: #21262d;
     border-radius: 999px; overflow: hidden; margin: 22px 0 18px 0; position: relative;
   }}
   .bar-indeterminate {{
     position: absolute; top: 0; left: -35%; width: 35%; height: 100%;
-    background: linear-gradient(90deg, #8b5cf6, #22d3ee);
+    background: linear-gradient(90deg, #6e7681, #f0f6fc, #6e7681);
     border-radius: 999px;
     animation: slide 1.45s ease-in-out infinite;
   }}
@@ -83,25 +94,25 @@ def render_splash_html(logo_path: Path | None = None, initial_stage: str = START
     50% {{ left: 65%; }}
     100% {{ left: 100%; }}
   }}
-  .status {{ font-size: 13.5px; font-weight: 600; color: #e2e8f0; min-height: 20px; margin-bottom: 14px; }}
+  .status {{ font-size: 13.5px; font-weight: 600; color: #f0f6fc; min-height: 20px; margin-bottom: 14px; }}
   .stages {{ text-align: left; display: grid; gap: 6px; margin-top: 6px; padding: 0 18px; }}
-  .stage {{ font-size: 12px; color: #64748b; display: flex; align-items: center; gap: 9px; }}
-  .stage .dot {{ width: 7px; height: 7px; border-radius: 50%; background: #334155; display: inline-block; flex: 0 0 7px; }}
-  .stage.active {{ color: #22d3ee; font-weight: 600; }}
-  .stage.active .dot {{ background: #22d3ee; box-shadow: 0 0 8px rgba(34,211,238,0.85); }}
-  .stage.done {{ color: #94a3b8; }}
-  .stage.done .dot {{ background: #22c55e; }}
+  .stage {{ font-size: 12px; color: #6e7681; display: flex; align-items: center; gap: 9px; }}
+  .stage .dot {{ width: 7px; height: 7px; border-radius: 50%; background: #30363d; display: inline-block; flex: 0 0 7px; }}
+  .stage.active {{ color: #f0f6fc; font-weight: 600; }}
+  .stage.active .dot {{ background: #f0f6fc; box-shadow: 0 0 8px rgba(240,246,252,0.8); }}
+  .stage.done {{ color: #8b949e; }}
+  .stage.done .dot {{ background: #3fb950; }}
   .error-box {{
     display: none; margin-top: 16px; padding: 12px 14px; border-radius: 10px;
-    background: rgba(185, 28, 28, 0.22); border: 1px solid #f87171;
-    color: #fee2e2; font-size: 12px; text-align: left; line-height: 1.45;
+    background: #361417; border: 1px solid #f85149;
+    color: #ffdcd7; font-size: 12px; text-align: left; line-height: 1.45;
   }}
-  .ver {{ margin-top: 18px; font-size: 11px; color: #64748b; }}
+  .ver {{ margin-top: 18px; font-size: 11px; color: #6e7681; }}
 </style>
 </head>
 <body>
   <div class="card">
-    <div class="logo">{logo_svg}</div>
+    <div class="logo">{logo_html}</div>
     <h1>{html.escape(PRODUCT_NAME)}</h1>
     <div class="brand">Powered by {html.escape(ARCH_BRAND)}</div>
     <div class="tagline">{html.escape(OFFICIAL_TAGLINE)}</div>

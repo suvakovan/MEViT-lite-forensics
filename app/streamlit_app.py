@@ -89,174 +89,201 @@ MAX_VIDEO_SAMPLED_FRAMES = 8
 
 DASHBOARD_CSS = """
 <style>
+/* GitHub Dark monochrome black-and-white theme matched to ConvFormer-Nano lynx icon */
 .stApp {
-    background-color: #f3f6fa;
-    color: #0b192c;
+    background-color: #0d1117;
+    color: #f0f6fc;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
-header[data-testid="stHeader"] { background-color: #f3f6fa; }
+header[data-testid="stHeader"] { background-color: #0d1117; }
 .block-container {
     padding-top: 1.1rem;
     padding-bottom: 1.6rem;
     max-width: 1260px;
 }
 
-/* Deep navy sidebar */
+/* Void black sidebar */
 section[data-testid="stSidebar"] {
-    background-color: #0b192c;
-    border-right: 1px solid #162b47;
+    background-color: #010409;
+    border-right: 1px solid #30363d;
 }
-section[data-testid="stSidebar"] * { color: #e2e8f0; }
+section[data-testid="stSidebar"] * { color: #c9d1d9; }
 section[data-testid="stSidebar"] h1,
 section[data-testid="stSidebar"] h2,
-section[data-testid="stSidebar"] h3 { color: #f8fafc; }
+section[data-testid="stSidebar"] h3 { color: #f0f6fc; }
 section[data-testid="stSidebar"] [data-testid="stExpander"] {
-    background-color: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background-color: #0d1117;
+    border: 1px solid #30363d;
     border-radius: 10px;
 }
-section[data-testid="stSidebar"] hr { border-color: rgba(255, 255, 255, 0.14); }
+section[data-testid="stSidebar"] hr { border-color: #21262d; }
 section[data-testid="stSidebar"] [data-baseweb="select"] > div {
-    background-color: #132844;
-    border-color: rgba(255, 255, 255, 0.22);
-    color: #f8fafc;
+    background-color: #161b22;
+    border-color: #30363d;
+    color: #f0f6fc;
 }
 section[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {
-    background-color: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    color: #f8fafc;
-    border-radius: 10px;
+    background-color: #21262d;
+    border: 1px solid #30363d;
+    color: #f0f6fc;
+    border-radius: 8px;
 }
 section[data-testid="stSidebar"] [data-testid="stBaseButton-secondary"]:hover {
-    background-color: rgba(13, 148, 136, 0.35);
-    border-color: #2dd4bf;
+    background-color: #30363d;
+    border-color: #8b949e;
 }
 
-/* Primary teal buttons */
+/* Monochrome primary button (crisp white on void dark) */
 button[kind="primary"], [data-testid="stBaseButton-primary"] {
-    background-color: #0d9488 !important;
-    border-color: #0d9488 !important;
-    color: #ffffff !important;
-    border-radius: 10px !important;
-    font-weight: 600 !important;
+    background-color: #f0f6fc !important;
+    border-color: #f0f6fc !important;
+    color: #0d1117 !important;
+    border-radius: 8px !important;
+    font-weight: 700 !important;
 }
 button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover {
-    background-color: #0f766e !important;
-    border-color: #0f766e !important;
+    background-color: #ffffff !important;
+    border-color: #ffffff !important;
+    color: #010409 !important;
+}
+button[kind="primary"]:disabled, [data-testid="stBaseButton-primary"]:disabled {
+    background-color: #21262d !important;
+    border-color: #30363d !important;
+    color: #6e7681 !important;
 }
 button[kind="secondary"], [data-testid="stBaseButton-secondary"] {
+    background-color: #21262d !important;
+    border-color: #30363d !important;
+    color: #f0f6fc !important;
+    border-radius: 8px !important;
+}
+button[kind="secondary"]:hover, [data-testid="stBaseButton-secondary"]:hover {
+    background-color: #30363d !important;
+    border-color: #8b949e !important;
+}
+
+/* Expanders & file uploader */
+[data-testid="stExpander"] {
+    background-color: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 10px;
+}
+[data-testid="stFileUploaderDropzone"] {
+    background-color: #161b22 !important;
+    border: 1px dashed #484f58 !important;
     border-radius: 10px !important;
 }
 
 /* Sidebar branding & status pills */
 .sb-brand {
-    padding: 0.25rem 0 0.7rem 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    padding: 0.25rem 0 0.75rem 0;
+    border-bottom: 1px solid #21262d;
     margin-bottom: 0.85rem;
 }
-.sb-brand-title { font-size: 1.3rem; font-weight: 800; color: #ffffff; letter-spacing: 0.01em; line-height: 1.15; }
-.sb-brand-sub { font-size: 0.78rem; color: #94a3b8; margin-top: 0.18rem; }
+.sb-brand-title {
+    display: flex; align-items: center; gap: 0.5rem;
+    font-size: 1.18rem; font-weight: 800; color: #f0f6fc;
+    letter-spacing: 0.01em; line-height: 1.15;
+}
+.sb-brand-sub { font-size: 0.76rem; color: #8b949e; margin-top: 0.24rem; }
 .sb-pills { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.65rem; }
 .sb-pill {
-    display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
+    display: inline-block; padding: 0.14rem 0.5rem; border-radius: 999px;
     font-size: 0.68rem; font-weight: 600; letter-spacing: 0.02em;
-    border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.08);
-    color: #e2e8f0;
+    border: 1px solid #30363d; background: #161b22; color: #c9d1d9;
 }
-.sb-pill-teal { background: rgba(13, 148, 136, 0.28); border-color: #2dd4bf; color: #ccfbf1; }
-.sb-pill-green { background: rgba(22, 163, 74, 0.28); border-color: #4ade80; color: #dcfce7; }
-.sb-pill-amber { background: rgba(217, 119, 6, 0.28); border-color: #fbbf24; color: #fef3c7; }
-.sb-pill-red { background: rgba(220, 38, 38, 0.3); border-color: #f87171; color: #fee2e2; }
+.sb-pill-teal { background: #21262d; border-color: #8b949e; color: #f0f6fc; }
+.sb-pill-green { background: #0f2e1a; border-color: #2ea043; color: #3fb950; }
+.sb-pill-amber { background: #2e2208; border-color: #9e6a03; color: #d29922; }
+.sb-pill-red { background: #361417; border-color: #da3633; color: #f85149; }
 
 /* Surfaces & cards */
 .fx-topbar {
     display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;
-    padding: 0.2rem 0 0.75rem 0; margin-bottom: 0.75rem; border-bottom: 1px solid #d8e1eb;
+    padding: 0.2rem 0 0.75rem 0; margin-bottom: 0.75rem; border-bottom: 1px solid #21262d;
 }
-.fx-title { font-size: 1.4rem; font-weight: 800; color: #0b192c; margin: 0; line-height: 1.2; }
-.fx-subtitle { font-size: 0.85rem; color: #475569; margin: 0.12rem 0 0 0; }
+.fx-title { font-size: 1.4rem; font-weight: 800; color: #f0f6fc; margin: 0; line-height: 1.2; }
+.fx-subtitle { font-size: 0.85rem; color: #8b949e; margin: 0.12rem 0 0 0; }
 .fx-mode-chip {
     display: inline-flex; align-items: center; gap: 0.35rem;
-    padding: 0.25rem 0.7rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600;
-    background: #fef3c7; color: #92400e; border: 1px solid #fcd34d;
+    padding: 0.24rem 0.7rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600;
+    background: #2e2208; color: #d29922; border: 1px solid #9e6a03;
 }
-.fx-mode-chip-green { background: #dcfce7; color: #166534; border-color: #86efac; }
+.fx-mode-chip-green { background: #0f2e1a; color: #3fb950; border-color: #2ea043; }
 .fx-card {
-    background: #ffffff; border: 1px solid #d8e1eb; border-radius: 14px;
-    padding: 1rem 1.2rem; margin-bottom: 0.8rem;
-    box-shadow: 0 1px 2px rgba(11, 25, 44, 0.04);
+    background: #161b22; border: 1px solid #30363d; border-radius: 12px;
+    padding: 1rem 1.2rem; margin-bottom: 0.8rem; color: #f0f6fc;
 }
 .fx-verdict-card {
-    background: #ffffff; border: 1px solid #d8e1eb; border-left-width: 6px;
-    border-radius: 14px; padding: 1.05rem 1.25rem; margin-bottom: 0.8rem;
-    box-shadow: 0 1px 3px rgba(11, 25, 44, 0.05);
+    background: #161b22; border: 1px solid #30363d; border-left-width: 5px;
+    border-radius: 12px; padding: 1.05rem 1.25rem; margin-bottom: 0.8rem;
 }
-.fx-tone-amber { border-left-color: #d97706; }
-.fx-tone-red { border-left-color: #dc2626; }
-.fx-tone-green { border-left-color: #16a34a; }
+.fx-tone-amber { border-left-color: #d29922; }
+.fx-tone-red { border-left-color: #f85149; }
+.fx-tone-green { border-left-color: #3fb950; }
 .fx-status-pill {
     display: inline-block; padding: 0.18rem 0.65rem; border-radius: 999px;
     font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
 }
-.fx-pill-amber { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
-.fx-pill-red { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
-.fx-pill-green { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+.fx-pill-amber { background: #2e2208; color: #d29922; border: 1px solid #9e6a03; }
+.fx-pill-red { background: #361417; color: #f85149; border: 1px solid #da3633; }
+.fx-pill-green { background: #0f2e1a; color: #3fb950; border: 1px solid #2ea043; }
 
 /* Metric tiles (Row 2) */
 .fx-kpi {
-    background: #ffffff; border: 1px solid #d8e1eb; border-radius: 12px;
+    background: #161b22; border: 1px solid #30363d; border-radius: 10px;
     padding: 0.7rem 0.9rem; height: 100%;
 }
 .fx-kpi-label {
     font-size: 0.71rem; font-weight: 600; text-transform: uppercase;
-    letter-spacing: 0.04em; color: #64748b; margin-bottom: 0.18rem;
+    letter-spacing: 0.04em; color: #8b949e; margin-bottom: 0.18rem;
 }
-.fx-kpi-val { font-size: 1.02rem; font-weight: 700; color: #0b192c; line-height: 1.25; overflow-wrap: break-word; }
-.fx-kpi-sub { font-size: 0.72rem; color: #64748b; margin-top: 0.12rem; }
+.fx-kpi-val { font-size: 1.02rem; font-weight: 700; color: #f0f6fc; line-height: 1.25; overflow-wrap: break-word; }
+.fx-kpi-sub { font-size: 0.72rem; color: #8b949e; margin-top: 0.12rem; }
 .fx-sha-box {
-    background: #ffffff; border: 1px solid #d8e1eb; border-radius: 10px;
+    background: #010409; border: 1px solid #30363d; border-radius: 8px;
     padding: 0.55rem 0.8rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.78rem; color: #0b192c; word-break: break-all; white-space: pre-wrap;
+    font-size: 0.78rem; color: #f0f6fc; word-break: break-all; white-space: pre-wrap;
     margin-bottom: 0.65rem;
 }
 .fx-ev-dl-link {
     display: inline-flex; align-items: center; justify-content: center; width: 100%;
-    padding: 0.42rem 0.75rem; border-radius: 10px; border: 1px solid #cbd5e1;
-    background: #ffffff; color: #0b192c !important; text-decoration: none !important;
+    padding: 0.42rem 0.75rem; border-radius: 8px; border: 1px solid #30363d;
+    background: #21262d; color: #f0f6fc !important; text-decoration: none !important;
     font-size: 0.85rem; font-weight: 500; box-sizing: border-box;
     min-height: 2.4rem;
 }
 .fx-ev-dl-link:hover {
-    border-color: #0d9488; color: #0f766e !important; background: #f0fdfa;
+    border-color: #8b949e; color: #ffffff !important; background: #30363d;
 }
 
 /* Evidence panels (Row 3) */
 .fx-ev-figure {
-    background: #ffffff; border: 1px solid #d8e1eb; border-radius: 12px;
+    background: #161b22; border: 1px solid #30363d; border-radius: 10px;
     padding: 0.75rem; margin: 0 0 0.45rem 0;
 }
 .fx-ev-title {
-    font-size: 0.85rem; font-weight: 700; color: #0b192c; margin: 0 0 0.45rem 0;
+    font-size: 0.85rem; font-weight: 700; color: #f0f6fc; margin: 0 0 0.45rem 0;
 }
 .fx-ev-img-wrap {
-    width: 100%; aspect-ratio: 1 / 1; background: #0f172a; border-radius: 8px;
+    width: 100%; aspect-ratio: 1 / 1; background: #010409; border-radius: 8px;
     overflow: hidden; display: flex; align-items: center; justify-content: center;
-    border: 1px solid #e2e8f0;
+    border: 1px solid #30363d;
 }
 .fx-ev-img-wrap img {
     width: 100%; height: 100%; object-fit: contain; display: block;
 }
 .fx-ev-caption {
-    font-size: 0.75rem; color: #475569; line-height: 1.35; margin-top: 0.45rem;
+    font-size: 0.75rem; color: #8b949e; line-height: 1.35; margin-top: 0.45rem;
     min-height: 2.05rem;
 }
 .fx-disclaimer {
-    background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #0d9488;
-    border-radius: 8px; padding: 0.65rem 0.9rem; font-size: 0.79rem; color: #334155;
+    background: #161b22; border: 1px solid #30363d; border-left: 4px solid #f0f6fc;
+    border-radius: 8px; padding: 0.65rem 0.9rem; font-size: 0.79rem; color: #c9d1d9;
     margin-top: 0.85rem;
 }
 .fx-preview-wrap {
-    width: 100%; max-height: 300px; background: #f8fafc; border: 1px solid #d8e1eb;
+    width: 100%; max-height: 300px; background: #010409; border: 1px solid #30363d;
     border-radius: 10px; overflow: hidden; display: flex; align-items: center;
     justify-content: center;
 }
@@ -268,11 +295,25 @@ button[kind="secondary"], [data-testid="stBaseButton-secondary"] {
 """
 
 SHIELD_SVG = (
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" '
+    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f0f6fc" '
     'stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" '
-    'style="vertical-align:text-bottom;margin-right:6px;">'
+    'style="vertical-align:text-bottom;margin-right:4px;">'
     '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
 )
+
+
+def _brand_logo_html() -> str:
+    """Embed the custom monochrome lynx icon offline as a data URI, falling back to SVG."""
+    logo_png = ROOT / "desktop" / "assets" / "logo.png"
+    if logo_png.is_file():
+        import base64
+
+        b64 = base64.b64encode(logo_png.read_bytes()).decode("ascii")
+        return (
+            f'<img src="data:image/png;base64,{b64}" alt="ConvFormer-Nano" '
+            'width="28" height="28" style="border-radius:7px;border:1px solid #30363d;display:block;flex:0 0 28px;"/>'
+        )
+    return SHIELD_SVG
 
 
 def _format_bytes(size: int) -> str:
@@ -380,7 +421,7 @@ def _build_score_gauge_html(pres: dict[str, Any]) -> str:
     b_low = max(0.0, min(100.0, pres["review_band_low"] * 100.0))
     b_high = max(0.0, min(100.0, pres["review_band_high"] * 100.0))
     tone = pres["display_tone"]
-    marker_fill = "#d97706" if tone == "amber" else ("#dc2626" if tone == "red" else "#16a34a")
+    marker_fill = "#d29922" if tone == "amber" else ("#f85149" if tone == "red" else "#3fb950")
     score_label_x = max(5.5, min(94.5, s_pct))
     thr_label_x = max(8.0, min(92.0, t_pct))
     band_width = max(0.5, b_high - b_low)
@@ -389,19 +430,19 @@ def _build_score_gauge_html(pres: dict[str, Any]) -> str:
         f'<div style="margin-top:0.75rem;" role="img" '
         f'aria-label="Manipulation score {s_pct:.2f} percent, threshold {t_pct:.2f} percent, '
         f'review band {b_low:.1f} to {b_high:.1f} percent">'
-        f'<div style="display:flex;justify-content:space-between;font-size:0.72rem;color:#64748b;margin-bottom:0.2rem;">'
+        f'<div style="display:flex;justify-content:space-between;font-size:0.72rem;color:#8b949e;margin-bottom:0.2rem;">'
         f'<span>0% (Low score)</span>'
-        f'<span style="color:#92400e;font-weight:600;">Review band: {b_low:.1f}%–{b_high:.1f}% (UX heuristic)</span>'
+        f'<span style="color:#d29922;font-weight:600;">Review band: {b_low:.1f}%–{b_high:.1f}% (UX heuristic)</span>'
         f'<span>100% (High score)</span>'
         f'</div>'
         f'<svg viewBox="0 0 100 18" preserveAspectRatio="none" style="width:100%;height:30px;display:block;overflow:visible;">'
-        f'<rect x="0" y="6" width="100" height="6" rx="3" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.25"/>'
-        f'<rect x="{b_low:.2f}" y="6" width="{band_width:.2f}" height="6" fill="#fde68a" opacity="0.9"/>'
-        f'<line x1="{t_pct:.2f}" y1="3.2" x2="{t_pct:.2f}" y2="14.8" stroke="#0b192c" stroke-width="0.75"/>'
-        f'<circle cx="{s_pct:.2f}" cy="9" r="2.7" fill="{marker_fill}" stroke="#ffffff" stroke-width="0.65"/>'
+        f'<rect x="0" y="6" width="100" height="6" rx="3" fill="#21262d" stroke="#30363d" stroke-width="0.3"/>'
+        f'<rect x="{b_low:.2f}" y="6" width="{band_width:.2f}" height="6" fill="#d29922" opacity="0.45"/>'
+        f'<line x1="{t_pct:.2f}" y1="3.0" x2="{t_pct:.2f}" y2="15.0" stroke="#f0f6fc" stroke-width="0.8"/>'
+        f'<circle cx="{s_pct:.2f}" cy="9" r="2.7" fill="{marker_fill}" stroke="#0d1117" stroke-width="0.65"/>'
         f'</svg>'
         f'<div style="position:relative;height:1.15rem;font-size:0.7rem;">'
-        f'<span style="position:absolute;left:{thr_label_x:.2f}%;transform:translateX(-50%);color:#0b192c;font-weight:700;white-space:nowrap;">'
+        f'<span style="position:absolute;left:{thr_label_x:.2f}%;transform:translateX(-50%);color:#f0f6fc;font-weight:700;white-space:nowrap;">'
         f'Threshold {t_pct:.2f}%</span>'
         f'</div>'
         f'<div style="font-size:0.74rem;color:{marker_fill};font-weight:700;text-align:right;margin-top:-0.1rem;">'
@@ -457,8 +498,8 @@ def _render_evidence_panel(
         st.markdown(
             f'<div style="text-align:center;">'
             f'<img src="{data_uri}" alt="{safe_title}" '
-            f'style="width:100%;max-width:448px;height:auto;border-radius:8px;border:1px solid #d8e1eb;"/>'
-            f'<div style="font-size:0.8rem;color:#475569;margin-top:0.4rem;">{safe_title} ({width}×{height} px)</div>'
+            f'style="width:100%;max-width:448px;height:auto;border-radius:8px;border:1px solid #30363d;"/>'
+            f'<div style="font-size:0.8rem;color:#c9d1d9;margin-top:0.4rem;">{safe_title} ({width}×{height} px)</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -765,7 +806,7 @@ def _render_results(scan: dict[str, Any], bundle: dict[str, Any]) -> None:
     tone = pres["display_tone"]
     tone_card_cls = f"fx-tone-{tone}"
     tone_pill_cls = f"fx-pill-{tone}"
-    headline_color = "#b45309" if tone == "amber" else ("#b91c1c" if tone == "red" else "#15803d")
+    headline_color = "#d29922" if tone == "amber" else ("#f85149" if tone == "red" else "#3fb950")
 
     # Row 1 — Verdict / Review Status + Manipulation Score visualization
     if pres["binary_verdict"] == "NO_FACE":
@@ -774,7 +815,7 @@ def _render_results(scan: dict[str, Any], bundle: dict[str, Any]) -> None:
             <div class="fx-verdict-card {tone_card_cls}">
                 <span class="fx-status-pill {tone_pill_cls}">Workflow Status</span>
                 <div style="font-size:1.7rem;font-weight:800;color:{headline_color};margin-top:0.3rem;">NO FACE</div>
-                <div style="font-size:0.9rem;color:#334155;margin-top:0.2rem;">
+                <div style="font-size:0.9rem;color:#c9d1d9;margin-top:0.2rem;">
                     No human face detected. Analysis requires a visible human face.
                 </div>
             </div>
@@ -794,15 +835,15 @@ def _render_results(scan: dict[str, Any], bundle: dict[str, Any]) -> None:
                     <div>
                         <span class="fx-status-pill {tone_pill_cls}">{safe_status}</span>
                         <div style="font-size:1.15rem;font-weight:700;color:{headline_color};margin-top:0.32rem;">{safe_sub}</div>
-                        <div style="font-size:0.84rem;color:#475569;margin-top:0.2rem;">
-                            Technical classification: <strong>{safe_bin}</strong> &nbsp;·&nbsp;
-                            Threshold margin: <strong>{safe_margin}</strong>
+                        <div style="font-size:0.84rem;color:#8b949e;margin-top:0.2rem;">
+                            Technical classification: <strong style="color:#f0f6fc;">{safe_bin}</strong> &nbsp;·&nbsp;
+                            Threshold margin: <strong style="color:#f0f6fc;">{safe_margin}</strong>
                         </div>
                     </div>
                     <div style="text-align:right;">
-                        <div style="font-size:0.7rem;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#64748b;">Manipulation Score</div>
-                        <div style="font-size:2rem;font-weight:800;color:#0b192c;line-height:1.05;">{pres['score_pct']:.2f}%</div>
-                        <div style="font-size:0.72rem;color:#64748b;">Uncalibrated model score</div>
+                        <div style="font-size:0.7rem;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#8b949e;">Manipulation Score</div>
+                        <div style="font-size:2rem;font-weight:800;color:#f0f6fc;line-height:1.05;">{pres['score_pct']:.2f}%</div>
+                        <div style="font-size:0.72rem;color:#8b949e;">Uncalibrated model score</div>
                     </div>
                 </div>
                 {gauge_html}
@@ -983,7 +1024,7 @@ def _render_analyze_page(
     )
     if uploaded is None:
         st.markdown(
-            '<div class="fx-card" style="text-align:center;color:#475569;padding:1.1rem;">'
+            '<div class="fx-card" style="text-align:center;color:#8b949e;padding:1.1rem;">'
             'Drop a face image or short MP4 clip above to inspect offline on CPU. '
             'No files are uploaded externally or analyzed automatically.'
             '</div>',
@@ -1022,7 +1063,7 @@ def _render_analyze_page(
     with i_col:
         safe_fn = html.escape(uploaded.name)
         prior_note = (
-            f"<div style='color:#92400e;margin-top:0.35rem;font-size:0.8rem;'>"
+            f"<div style='color:#d29922;margin-top:0.35rem;font-size:0.8rem;'>"
             f"Previously scanned (Scan #{prior_scans[0]['id']}, {html.escape(str(prior_scans[0]['verdict']))}).</div>"
             if prior_scans
             else ""
@@ -1031,7 +1072,7 @@ def _render_analyze_page(
             f"""
             <div class="fx-card">
                 <div style="font-size:0.92rem;"><strong>File:</strong> {safe_fn}</div>
-                <div style="font-size:0.84rem;color:#475569;margin-top:0.2rem;">
+                <div style="font-size:0.84rem;color:#8b949e;margin-top:0.2rem;">
                     {'MP4 Video' if is_video else f'{ext.upper()} Image'} &nbsp;·&nbsp; {_format_bytes(len(raw_bytes))}
                     &nbsp;·&nbsp; Flip-TTA: {'On' if use_tta else 'Off'}
                 </div>
@@ -1262,7 +1303,7 @@ def main() -> None:
         st.markdown(
             f"""
             <div class="sb-brand">
-                <div class="sb-brand-title">{SHIELD_SVG}ConvFormer-Nano</div>
+                <div class="sb-brand-title">{_brand_logo_html()}<span>ConvFormer-Nano</span></div>
                 <div class="sb-brand-sub">v1.0 &middot; Powered by QuantaConvViT</div>
                 <div class="sb-pills">
                     {m_pill}

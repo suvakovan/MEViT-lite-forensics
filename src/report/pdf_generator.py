@@ -32,9 +32,9 @@ EXPLANATION_NOTE = (
     "prove manipulation."
 )
 
-NAVY = colors.HexColor("#0B192C")
-NAVY_SOFT = colors.HexColor("#16325B")
-TEAL = colors.HexColor("#0D9488")
+NAVY = colors.HexColor("#0D1117")
+NAVY_SOFT = colors.HexColor("#161B22")
+TEAL = colors.HexColor("#30363D")
 SLATE = colors.HexColor("#475569")
 MUTED = colors.HexColor("#64748B")
 LIGHT_BG = colors.HexColor("#F3F6FA")
