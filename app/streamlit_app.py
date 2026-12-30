@@ -1,9 +1,10 @@
 """MEViT AI Face Forensics — 100% Offline Windows CPU Forensic Dashboard (Phase 9A).
 
 Zero PyTorch, zero Albumentations, zero CUDA, and zero external network calls.
-Uses ONNX Runtime CPUExecutionProvider (ORT_ENABLE_ALL, intra=4, inter=1) via
-``ONNXDeepfakeEngine`` with safe artifact-fingerprint caching and offline embedded
-base64 PNG data-URI evidence rendering.
+Uses ONNX Runtime CPUExecutionProvider (ORT_ENABLE_ALL, hardware-aware threads,
+inter=1) via ``ONNXDeepfakeEngine`` with safe artifact-fingerprint caching,
+single-slot engine lifecycle management, synchronized FaceCropper reuse, and
+offline embedded base64 PNG data-URI evidence rendering.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import time
 from typing import Any
 
 import numpy as np
+import onnxruntime as ort
 from PIL import Image, ImageOps
 import streamlit as st
 
@@ -82,7 +84,20 @@ from src.export.onnx_inference import (
     resolve_bundle_dir,
 )
 from desktop import PRODUCT_NAME, PRODUCT_VERSION
+from desktop.runtime_paths import resolve_user_data_root
 from src.report.pdf_generator import DISCLAIMER, generate_forensic_pdf
+from src.runtime import (
+    DEFAULT_PROFILE,
+    PROFILE_LABELS,
+    VALID_PROFILES,
+    EngineResourceManager,
+    FaceCropperManager,
+    get_cpu_hardware_info,
+    load_runtime_preferences,
+    resolve_effective_threads,
+    resolve_runtime_prefs_path,
+    save_runtime_preferences,
+)
 from src.updates import (
     UpdateCheckResult,
     check_for_updates,
@@ -397,15 +412,51 @@ def _load_bundle_status() -> dict[str, Any]:
 
 
 @st.cache_resource(show_spinner=False)
-def _get_engine(model_path: str, meta_path: str, model_sha: str) -> ONNXDeepfakeEngine:
-    _ = model_sha
-    return ONNXDeepfakeEngine(model_path, meta_path=meta_path, intra_threads=4)
+def _get_engine_manager() -> EngineResourceManager:
+    """Single reusable engine lifecycle manager (at most one live ONNX session)."""
+    return EngineResourceManager()
 
 
 @st.cache_resource(show_spinner=False)
+def _get_face_cropper_manager() -> FaceCropperManager:
+    """Single thread-safe FaceCropper cache (one detector instance per backend)."""
+    return FaceCropperManager()
+
+
+def _runtime_prefs_path() -> Path:
+    return resolve_runtime_prefs_path(resolve_user_data_root())
+
+
+def _active_runtime_resolution() -> tuple[dict[str, Any], dict[str, Any]]:
+    hw = get_cpu_hardware_info()
+    prefs = load_runtime_preferences(_runtime_prefs_path(), logical_cpus=hw["logical_cpus"])
+    resolved = resolve_effective_threads(prefs, logical_cpus=hw["logical_cpus"])
+    return prefs, resolved
+
+
+def _get_engine(
+    model_path: str,
+    meta_path: str,
+    model_sha: str,
+    intra_threads: int | None = None,
+) -> ONNXDeepfakeEngine:
+    """Backward-compatible helper delegating to the single-slot EngineResourceManager."""
+    if intra_threads is None:
+        _, resolved = _active_runtime_resolution()
+        intra_threads = int(resolved["effective_threads"])
+    mgr = _get_engine_manager()
+    with mgr.acquire(
+        model_path=model_path,
+        meta_path=meta_path,
+        model_sha=model_sha,
+        intra_threads=int(intra_threads),
+    ) as (eng, _, _):
+        return eng
+
+
 def _get_face_cropper(backend: str) -> FaceCropper:
     """Cache reusable detector instance to avoid reloading Haar/MediaPipe per scan."""
-    return FaceCropper(backend=backend)
+    return _get_face_cropper_manager().get(backend)
 
 
 def _active_thresholds_from_bundle(bundle: dict[str, Any], use_tta: bool) -> tuple[float | None, float | None]:
@@ -574,32 +625,44 @@ def _run_analysis(
     review_band: float,
     progress_bar,
     status_box,
+    sha256_ms: float = 0.0,
+    metadata_inspect_ms: float = 0.0,
+    effective_threads: int | None = None,
 ) -> dict[str, Any]:
-    t_total_start = time.perf_counter()
+    t_total_start_ns = time.perf_counter_ns()
     is_video = ext == "mp4"
-    timings: dict[str, float] = {}
+    timings: dict[str, float] = {
+        "sha256_ms": float(sha256_ms),
+        "metadata_inspect_ms": float(metadata_inspect_ms),
+    }
 
     progress_bar.progress(35)
     status_box.info("Decoding media and detecting largest visible face (1.3× expanded crop)...")
 
-    t0 = time.perf_counter()
+    t0_ns = time.perf_counter_ns()
     if is_video:
         vid_info = sample_video_bytes(raw_bytes, num_frames=MAX_VIDEO_SAMPLED_FRAMES)
         sampled_records = vid_info["frames"]
         frames_sampled = len(sampled_records)
+        timings["video_sample_ms"] = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
     else:
         img_rgb = _decode_image_bytes(raw_bytes)
         sampled_records = [{"frame_index": 0, "timestamp_sec": None, "frame_rgb": img_rgb}]
         frames_sampled = 1
-    timings["decode_ms"] = (time.perf_counter() - t0) * 1000.0
+        timings["image_decode_ms"] = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
 
-    t0 = time.perf_counter()
-    cropper = _get_face_cropper(detector_backend)
-    active_backend = str(cropper.backend or detector_backend)
-    fallback_reason = cropper.fallback_reason
+    t0_ns = time.perf_counter_ns()
+    cropper_mgr = _get_face_cropper_manager()
+    active_backend = str(detector_backend)
+    fallback_reason: str | None = None
     valid_crops: list[dict[str, Any]] = []
     for rec in sampled_records:
-        det = cropper.crop_face(rec["frame_rgb"], scale=1.3, out_size=224)
+        det, active_backend, fallback_reason = cropper_mgr.crop_face(
+            detector_backend,
+            rec["frame_rgb"],
+            scale=1.3,
+            out_size=224,
+        )
         if det["face_detected"] and det["crop_rgb"] is not None:
             valid_crops.append(
                 {
@@ -610,14 +673,15 @@ def _run_analysis(
                     "det_confidence": det["confidence"],
                 }
             )
-    timings["detect_crop_ms"] = (time.perf_counter() - t0) * 1000.0
+    timings["detect_crop_ms"] = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
 
     if not valid_crops:
-        t_db = time.perf_counter()
+        t_db_ns = time.perf_counter_ns()
         row_id = save_maps(filename, sha256_hex, "NO_FACE", None, None, None, root=_data_root())
-        timings["sqlite_ms"] = (time.perf_counter() - t_db) * 1000.0
-        total_ms = (time.perf_counter() - t_total_start) * 1000.0
-        timings["total_ms"] = total_ms
+        timings["sqlite_write_ms"] = (time.perf_counter_ns() - t_db_ns) / 1_000_000.0
+        timings["model_init_ms"] = 0.0
+        total_ms = (time.perf_counter_ns() - t_total_start_ns) / 1_000_000.0
+        timings["total_analysis_ms"] = total_ms
         progress_bar.progress(100)
         status_box.warning("Analysis complete: No human face detected.")
         return {
@@ -652,65 +716,80 @@ def _run_analysis(
     progress_bar.progress(70)
     status_box.info("Running CPU-only ONNX Runtime inference and generating visual evidence...")
 
-    engine = _get_engine(
-        bundle["model_path"],
-        bundle["meta_path"],
-        bundle["hashes"]["int8_onnx_sha256"],
-    )
+    if effective_threads is None:
+        _, resolved_rt = _active_runtime_resolution()
+        effective_threads = int(resolved_rt["effective_threads"])
 
-    if is_video:
-        pred = engine.predict_video_crops(
-            [c["crop_rgb"] for c in valid_crops],
-            use_tta=use_tta,
-            evidence_frame="highest_prob",
-        )
-        rep_idx = int(pred["representative_index"])
-        ev = valid_crops[rep_idx]
-        ev_crop = ev["crop_rgb"]
-        ev_fmaps = pred["feature_maps"]
-        frame_rows = [
-            {
-                "frame_index": valid_crops[i]["frame_index"],
-                "timestamp_sec": valid_crops[i]["timestamp_sec"],
-                "manipulation_score": float(prob),
-                "is_evidence_frame": (i == rep_idx),
+    engine_mgr = _get_engine_manager()
+    with engine_mgr.acquire(
+        model_path=bundle["model_path"],
+        meta_path=bundle["meta_path"],
+        model_sha=bundle["hashes"]["int8_onnx_sha256"],
+        intra_threads=int(effective_threads),
+    ) as (engine, model_init_ms, _):
+        timings["model_init_ms"] = float(model_init_ms)
+        t_inf_call_ns = time.perf_counter_ns()
+        if is_video:
+            pred = engine.predict_video_crops(
+                [c["crop_rgb"] for c in valid_crops],
+                use_tta=use_tta,
+                evidence_frame="highest_prob",
+            )
+            t_post_ns = time.perf_counter_ns()
+            rep_idx = int(pred["representative_index"])
+            ev = valid_crops[rep_idx]
+            ev_crop = ev["crop_rgb"]
+            ev_fmaps = pred["feature_maps"]
+            frame_rows = [
+                {
+                    "frame_index": valid_crops[i]["frame_index"],
+                    "timestamp_sec": valid_crops[i]["timestamp_sec"],
+                    "manipulation_score": float(prob),
+                    "is_evidence_frame": (i == rep_idx),
+                }
+                for i, prob in enumerate(pred["frame_probabilities"])
+            ]
+            evidence_info = {
+                "frame_index": ev["frame_index"],
+                "timestamp_sec": ev["timestamp_sec"],
+                "manipulation_score": float(pred["evidence_fake_probability"]),
+                "selection_mode": "highest_prob",
             }
-            for i, prob in enumerate(pred["frame_probabilities"])
-        ]
-        evidence_info = {
-            "frame_index": ev["frame_index"],
-            "timestamp_sec": ev["timestamp_sec"],
-            "manipulation_score": float(pred["evidence_fake_probability"]),
-            "selection_mode": "highest_prob",
-        }
-    else:
-        pred = engine.predict_crop(valid_crops[0]["crop_rgb"], use_tta=use_tta)
-        ev_crop = valid_crops[0]["crop_rgb"]
-        ev_fmaps = pred["feature_maps"]
-        frame_rows = []
-        evidence_info = {
-            "frame_index": 0,
-            "timestamp_sec": None,
-            "manipulation_score": float(pred["fake_probability"]),
-            "selection_mode": "single_image",
-        }
-    timings["inference_ms"] = float(pred["latency_ms"])
+            agg_ms = (time.perf_counter_ns() - t_post_ns) / 1_000_000.0
+        else:
+            pred = engine.predict_crop(valid_crops[0]["crop_rgb"], use_tta=use_tta)
+            t_post_ns = time.perf_counter_ns()
+            ev_crop = valid_crops[0]["crop_rgb"]
+            ev_fmaps = pred["feature_maps"]
+            frame_rows = []
+            evidence_info = {
+                "frame_index": 0,
+                "timestamp_sec": None,
+                "manipulation_score": float(pred["fake_probability"]),
+                "selection_mode": "single_image",
+            }
+            agg_ms = (time.perf_counter_ns() - t_post_ns) / 1_000_000.0
+        inf_call_ms = (t_post_ns - t_inf_call_ns) / 1_000_000.0
+    onnx_exec_ms = float(pred["latency_ms"])
+    timings["preprocess_ms"] = max(0.0, inf_call_ms - onnx_exec_ms)
+    timings["onnx_exec_ms"] = onnx_exec_ms
+    timings["aggregation_ms"] = agg_ms
 
-    t0 = time.perf_counter()
+    t0_ns = time.perf_counter_ns()
     activation_rgb = generate_activation_cam_overlay(ev_crop, ev_fmaps, alpha=0.45)
-    timings["activation_cam_ms"] = (time.perf_counter() - t0) * 1000.0
+    timings["activation_cam_ms"] = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
 
-    t0 = time.perf_counter()
+    t0_ns = time.perf_counter_ns()
     ela_rgb = generate_ela_map(ev_crop, jpeg_quality=90, out_size=224)
-    timings["ela_ms"] = (time.perf_counter() - t0) * 1000.0
+    timings["ela_ms"] = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
 
-    t0 = time.perf_counter()
+    t0_ns = time.perf_counter_ns()
     crop_png = png(ev_crop)
     act_png = png(activation_rgb)
     ela_png = png(ela_rgb)
-    timings["png_encode_ms"] = (time.perf_counter() - t0) * 1000.0
+    timings["evidence_encode_ms"] = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
 
-    t0 = time.perf_counter()
+    t0_ns = time.perf_counter_ns()
     row_id = save_maps(
         filename,
         sha256_hex,
@@ -721,10 +800,10 @@ def _run_analysis(
         root=_data_root(),
         filename_suffix="_activation",
     )
-    timings["sqlite_ms"] = (time.perf_counter() - t0) * 1000.0
+    timings["sqlite_write_ms"] = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
 
-    total_ms = (time.perf_counter() - t_total_start) * 1000.0
-    timings["total_ms"] = total_ms
+    total_ms = (time.perf_counter_ns() - t_total_start_ns) / 1_000_000.0
+    timings["total_analysis_ms"] = total_ms
 
     progress_bar.progress(100)
     status_box.empty()
@@ -1005,6 +1084,20 @@ def _render_results(scan: dict[str, Any], bundle: dict[str, Any]) -> None:
         if scan.get("pdf_saved_path"):
             st.caption(f"Archived PDF path: `{scan['pdf_saved_path']}`")
 
+    with st.expander("Performance Details (Local Monotonic Timing)", expanded=False):
+        t_data = dict(scan.get("timings") or {})
+        p1, p2, p3, p4 = st.columns(4)
+        p1.metric("Model Init", f"{t_data.get('model_init_ms', 0.0):.2f} ms")
+        p2.metric("ONNX Execution", f"{t_data.get('onnx_exec_ms', scan.get('inference_latency_ms', 0.0)):.2f} ms")
+        p3.metric("Total Analysis", f"{t_data.get('total_analysis_ms', scan.get('total_latency_ms', 0.0)):.2f} ms")
+        p4.metric("PDF Generation", f"{scan['pdf_gen_ms']:.2f} ms" if scan.get("pdf_gen_ms") is not None else "Not generated")
+        st.caption(
+            "Timings are measured locally via `time.perf_counter_ns()` for display only — "
+            "not stored in SQLite and never transmitted over any network."
+        )
+        if t_data:
+            st.json({k: round(float(v), 2) for k, v in t_data.items()})
+
     st.markdown(
         f'<div class="fx-disclaimer"><strong>Privacy &amp; Academic Notice:</strong> '
         f'100% offline local processing — files never leave this computer. '
@@ -1067,7 +1160,9 @@ def _render_analyze_page(
                 st.error(f"Could not decode image: {exc}")
                 return
 
+    t_sha_ns = time.perf_counter_ns()
     sha256_hex = compute_sha256_bytes(raw_bytes)
+    sha256_ms = (time.perf_counter_ns() - t_sha_ns) / 1_000_000.0
     prior_scans = find_by_sha256(sha256_hex, db_path=_data_root() / "data/local_outputs.db")
 
     with i_col:
@@ -1104,7 +1199,10 @@ def _render_analyze_page(
             st.rerun()
 
     if analyze_clicked:
+        t_meta_ns = time.perf_counter_ns()
         metadata = inspect_metadata(raw_bytes, filename=uploaded.name)
+        metadata_inspect_ms = (time.perf_counter_ns() - t_meta_ns) / 1_000_000.0
+        _, resolved_rt = _active_runtime_resolution()
         progress = st.progress(10)
         status = st.empty()
         try:
@@ -1120,6 +1218,9 @@ def _render_analyze_page(
                 review_band=review_band,
                 progress_bar=progress,
                 status_box=status,
+                sha256_ms=sha256_ms,
+                metadata_inspect_ms=metadata_inspect_ms,
+                effective_threads=int(resolved_rt["effective_threads"]),
             )
             st.session_state["current_scan"] = scan
             st.rerun()
@@ -1368,7 +1469,103 @@ def _render_software_updates_section() -> None:
         st.info(html.escape(res.message))
 
 
-def _render_about_page() -> None:
+def _render_cpu_performance_section(bundle: dict[str, Any] | None = None) -> None:
+    """Compact CPU runtime profile controls inside the About page (zero OS mutations)."""
+    hw = get_cpu_hardware_info()
+    prefs_path = _runtime_prefs_path()
+    prefs = load_runtime_preferences(prefs_path, logical_cpus=hw["logical_cpus"])
+    resolved = resolve_effective_threads(prefs, logical_cpus=hw["logical_cpus"])
+    meta = (bundle or {}).get("metadata") or {}
+    quant = meta.get("quantization") or {}
+    quant_mode = str(quant.get("mode", "dynamic_linear"))
+    model_mib = quant.get("int8_mib")
+    model_size_txt = f"{float(model_mib):.2f} MiB" if isinstance(model_mib, (int, float)) else "Unavailable"
+
+    st.markdown("##### CPU Performance")
+    c1, c2, c3, c4 = st.columns(4)
+    for col, lbl, val in (
+        (c1, "Processor", str(hw["cpu_name"])),
+        (c2, "Cores (Phys / Log)", f"{hw['physical_cores'] or 'N/A'} / {hw['logical_cpus']}"),
+        (c3, "Active Profile", PROFILE_LABELS.get(resolved["profile"], resolved["profile"])),
+        (c4, "Effective Threads", str(resolved["effective_threads"])),
+    ):
+        col.markdown(
+            f'<div class="fx-kpi"><div class="fx-kpi-label">{html.escape(lbl)}</div>'
+            f'<div class="fx-kpi-val" style="font-size:0.9rem;">{html.escape(val)}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.caption(
+        f"ONNX Runtime: `{ort.__version__}` · Provider: `CPUExecutionProvider` · "
+        f"Quantization: `{quant_mode}` · Video Strategy: `Sequential (predict_video_crops)` · "
+        f"Model Size: `{model_size_txt}` · Status: **100% Offline**"
+    )
+
+    profile_keys = list(VALID_PROFILES)
+    cur_idx = profile_keys.index(prefs["profile"]) if prefs["profile"] in profile_keys else 0
+    selected_profile = st.selectbox(
+        "CPU Runtime Profile",
+        options=profile_keys,
+        index=cur_idx,
+        format_func=lambda k: PROFILE_LABELS.get(k, k),
+        key="cpu_profile_select",
+    )
+    custom_val: int | None = prefs.get("custom_threads")
+    if selected_profile == "custom":
+        default_custom = int(custom_val) if isinstance(custom_val, int) and 1 <= custom_val <= hw["max_safe_threads"] else int(resolved["effective_threads"])
+        custom_val = int(
+            st.number_input(
+                "Custom Intra-Op Threads",
+                min_value=1,
+                max_value=int(hw["max_safe_threads"]),
+                value=default_custom,
+                step=1,
+                key="cpu_custom_threads",
+            )
+        )
+
+    st.caption(
+        "Higher thread counts may increase CPU utilization, heat, and battery consumption. "
+        "Profiles adjust ONNX Runtime threads only and never modify Windows power settings."
+    )
+
+    b1, b2 = st.columns(2)
+    if b1.button("Apply Settings", key="btn_apply_cpu_profile", type="primary", width="stretch"):
+        new_prefs = {
+            "schema_version": 1,
+            "profile": selected_profile,
+            "custom_threads": custom_val if selected_profile == "custom" else None,
+        }
+        new_res = resolve_effective_threads(new_prefs, logical_cpus=hw["logical_cpus"])
+        # Pre-build replacement engine safely if bundle ready; preserve existing engine on failure
+        if bundle and bundle.get("ready"):
+            ok_eng, _, eng_err = _get_engine_manager().try_reconfigure(
+                model_path=bundle["model_path"],
+                meta_path=bundle["meta_path"],
+                model_sha=bundle["hashes"]["int8_onnx_sha256"],
+                intra_threads=int(new_res["effective_threads"]),
+            )
+            if not ok_eng:
+                st.error(f"Failed to apply thread settings; previous engine preserved: {eng_err}")
+                return
+        ok_save, save_err = save_runtime_preferences(new_prefs, prefs_path, logical_cpus=hw["logical_cpus"])
+        if ok_save:
+            st.success(f"Applied {PROFILE_LABELS[selected_profile]} ({new_res['effective_threads']} threads).")
+            st.rerun()
+        else:
+            st.error(save_err or "Could not save runtime preferences.")
+
+    if b2.button("Reset to Automatic", key="btn_reset_cpu_profile", type="secondary", width="stretch"):
+        reset_prefs = {"schema_version": 1, "profile": DEFAULT_PROFILE, "custom_threads": None}
+        ok_save, save_err = save_runtime_preferences(reset_prefs, prefs_path, logical_cpus=hw["logical_cpus"])
+        if ok_save:
+            st.success("Reset CPU runtime profile to Automatic.")
+            st.rerun()
+        else:
+            st.error(save_err or "Could not reset runtime preferences.")
+
+
+def _render_about_page(bundle: dict[str, Any] | None = None) -> None:
     st.markdown("#### About & Limitations")
     st.markdown(
         """
@@ -1402,6 +1599,8 @@ def _render_about_page() -> None:
         - Target laptop latency certification remains pending (`production_approved=False`).
         """
     )
+    st.divider()
+    _render_cpu_performance_section(bundle)
     st.divider()
     _render_software_updates_section()
     st.markdown(f'<div class="fx-disclaimer"><strong>Disclaimer:</strong> {html.escape(DISCLAIMER)}</div>', unsafe_allow_html=True)
@@ -1502,7 +1701,7 @@ def main() -> None:
     elif section == "Model Information":
         _render_model_info_page(bundle)
     else:
-        _render_about_page()
+        _render_about_page(bundle)
 
 
 if __name__ == "__main__":
